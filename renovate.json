@@ -2,5 +2,12 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>ryanlewis/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "jsdom 31.3.0 calls undici's interceptors.decompress, which Bun's built-in undici lacks, so new JSDOM() throws under Bun. Lift once Bun supports it.",
+      "matchPackageNames": ["jsdom"],
+      "allowedVersions": "<31.3.0"
+    }
   ]
 }
