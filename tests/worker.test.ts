@@ -16,10 +16,6 @@ import {
 import { htmlToArticleText } from "../src/dom-linkedom.js";
 import { extractArticleTextTiered } from "../src/extract.js";
 import { refreshState, runRefresh } from "../src/refresh.js";
-||||||| parent of c004350 (test: pin the refresh pipeline, the cache bounds and the HN client)
-import { BROWSER_TIMEOUT_MS, MIN_POINTS_TO_SUMMARIZE } from "../src/config.js";
-import { htmlToText } from "../src/dom-linkedom.js";
-import { refreshState, runRefresh } from "../src/refresh.js";
 import { browserRenderer, type BrowserBudget } from "../src/worker/browser.js";
 import { gatewayModelId, gatewaySummarizer, responseText } from "../src/worker/summarize.js";
 import { memoryDeps, stubHN } from "./refresh-helpers.js";
