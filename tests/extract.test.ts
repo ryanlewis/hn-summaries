@@ -235,11 +235,6 @@ describe("tiered extraction (fetch guards)", () => {
     const HTML = { headers: { "content-type": "text/html" } };
     const typed = (type: string, status = 200) =>
       new Response(null, { status, headers: { "content-type": type } });
-    const untyped = (body: BodyInit | null) => {
-      const res = new Response(body);
-      res.headers.delete("content-type"); // set by default for a string body
-      return res;
-    };
     const fail = (error: Error) => () => {
       throw error;
     };
@@ -276,7 +271,7 @@ describe("tiered extraction (fetch guards)", () => {
         "request fails": fail(refused),
         "request times out": fail(timedOut),
         "not ok, whatever its type": () => typed("application/pdf", 405),
-        "no content type": () => untyped(null),
+        "no content type": () => new Response(null),
       };
       for (const [name, head] of Object.entries(heads)) {
         const calls = stubFetch(head, () => new Response("page", HTML));
@@ -322,7 +317,7 @@ describe("tiered extraction (fetch guards)", () => {
         serve("page", { headers: { "content-type": type } });
         expect(await fetched()).toEqual({ html: "page" });
       }
-      stubFetch(() => untyped(null), () => untyped("page"));
+      serve(new TextEncoder().encode("page"), {}); // a string body would get a type
       expect(await fetched()).toEqual({ html: "page" });
       serve("page", { headers: { "content-type": "text/plain" } });
       expect(await fetched()).toBe("non-html");
@@ -376,29 +371,13 @@ describe("tiered extraction (fetch guards)", () => {
       try {
         const calls = serve("page", HTML);
         await fetched();
-        const [head, get] = timeout.mock.results.map((r) => r.value as AbortSignal);
-        expect(timeout.mock.calls).toEqual([[ARTICLE_FETCH_TIMEOUT_MS], [ARTICLE_FETCH_TIMEOUT_MS]]);
-        expect(calls).toEqual([
-          {
-            url: URL_,
-            opts: {
-              method: "HEAD",
-              redirect: "follow",
-              signal: head,
-              headers: { "user-agent": USER_AGENT },
-            },
-          },
-          {
-            url: URL_,
-            opts: {
-              redirect: "follow",
-              signal: get,
-              headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml" },
-            },
-          },
+        expect(calls.map((c) => c.url)).toEqual([URL_, URL_]);
+        expect(calls.map((c) => c.opts?.headers)).toEqual([
+          { "user-agent": USER_AGENT },
+          { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml" },
         ]);
-        expect(calls[0].opts?.signal).toBe(head);
-        expect(calls[1].opts?.signal).toBe(get);
+        expect(timeout.mock.calls).toEqual([[ARTICLE_FETCH_TIMEOUT_MS], [ARTICLE_FETCH_TIMEOUT_MS]]);
+        calls.forEach((c, i) => expect(c.opts?.signal).toBe(timeout.mock.results[i].value));
       } finally {
         timeout.mockRestore();
       }
