@@ -375,10 +375,21 @@ describe("summarizing a new story", () => {
       { title: "T1", url: "https://1.test", articleText: undefined, fallbackReason: "non-html", commentsText: "" },
     ]);
     expect(stories["1"]).toMatchObject({ isFallback: true, fallbackReason: "non-html" });
-    // Suspected bug: the retry pass sees stories added by this same cycle, so a new
-    // fallback is extracted again seconds later and has already spent one of its retries.
+    // Deliberate: the retry pass tries a new fallback again in the same cycle, which can
+    // recover a brief failure before the story is published. It counts as the first of its
+    // MAX_FALLBACK_RETRIES tries.
     expect(m.extracted).toEqual(["https://1.test", "https://1.test"]);
     expect(stories["1"]!.fallbackAttempts).toBe(1);
+  });
+
+  test("a brief failure is recovered in the same cycle", async () => {
+    const results = [{ ok: false, reason: "timeout" }, { ok: true, text: "article" }] as const;
+    let calls = 0;
+    const { stories } = await cycle([item(1)], [], { extractArticle: async () => results[calls++]! });
+    expect(calls).toBe(2);
+    expect(stories["1"]).toMatchObject({ isFallback: false, fallbackReason: undefined, fallbackAttempts: 1 });
+    expect(refreshState.lastNewCount).toBe(1);
+    expect(refreshState.lastRecoveredCount).toBe(1);
   });
 
   test("comments: the first few, in order, as text, cut to length, blanks skipped", async () => {
