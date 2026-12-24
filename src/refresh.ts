@@ -94,7 +94,8 @@ async function gatherComments(
     .filter((c): c is NonNullable<typeof c> => c !== null && !!c.text)
     .map((c) => {
       const text = deps.htmlToText(c.text!).slice(0, COMMENT_MAX_CHARS);
-      return text ? `- ${text}` : "";
+      // Indent later lines, so a paragraph starting with "- " can't pass for a new comment.
+      return text ? `- ${text.replace(/\n(?=[^\n])/g, "\n  ")}` : "";
     })
     .filter(Boolean)
     .join("\n");

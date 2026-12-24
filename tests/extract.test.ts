@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import * as jsdom from "./dom-jsdom.js";
 import * as linkedom from "../src/dom-linkedom.js";
 import { extractArticleTextTiered, type ExtractionResult } from "../src/extract.js";
+import { runRefresh } from "../src/refresh.js";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`../fixtures/articles/${name}`, import.meta.url), "utf8");
@@ -85,6 +86,51 @@ describe("htmlToText (HN comment bodies)", () => {
       expect(linkedom.htmlToText(s)).toBe(jsdom.htmlToText(s));
     });
   }
+
+  const texts: Record<string, [html: string, text: string]> = {
+    "a bare <p> separates paragraphs": ["a<p>b<p>c", "a\n\nb\n\nc"],
+    "closed paragraphs get one blank line": ["<p>a</p><p class=x>b</p>\n<p>c</p>", "a\n\nb\n\nc"],
+    "a code block keeps its lines and indentation": [
+      "Try:<p><pre><code>    def f():\n        return 1\n</code></pre>\nIt works.<p>Bye",
+      "Try:\n\n    def f():\n        return 1\n\nIt works.\n\nBye",
+    ],
+    "so does one that opens the comment": [
+      "<p><pre><code>  if x:\n    y\n</code></pre>",
+      "  if x:\n    y",
+    ],
+  };
+  for (const [name, [html, text]] of Object.entries(texts)) {
+    test(name, () => {
+      expect(linkedom.htmlToText(html)).toBe(text);
+      expect(jsdom.htmlToText(html)).toBe(text);
+    });
+  }
+
+  test("in the prompt, only a new comment starts at the margin", async () => {
+    const items: Record<string, object> = {
+      1: { id: 1, type: "story", title: "T", text: "body", score: 10_000, kids: [2, 3] },
+      2: { id: 2, type: "comment", text: "Two points:<p>- one<p>- two" },
+      3: { id: 3, type: "comment", text: "Agreed." },
+    };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown) => {
+      const id = String(url).match(/item\/(\d+)\.json/)?.[1];
+      return Response.json(id ? items[id] : [1]);
+    }) as typeof fetch;
+    let comments = "";
+    try {
+      await runRefresh({
+        loadCache: async () => ({ version: 1, updatedAt: 0, stories: {} }),
+        saveCache: async () => {},
+        extractArticle: async () => ({ ok: false, reason: "empty" }),
+        htmlToText: linkedom.htmlToText,
+        summarize: async (i) => ((comments = i.commentsText), "summary"),
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(comments).toBe("- Two points:\n\n  - one\n\n  - two\n- Agreed.");
+  });
 });
 
 describe("tiered extraction (fetch guards)", () => {
