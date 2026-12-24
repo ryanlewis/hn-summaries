@@ -185,12 +185,12 @@ describe("cycle guards", () => {
 describe("marking cached stories", () => {
   test("on the list: rank, lastSeenAt, score and comments refreshed, summary kept", async () => {
     const { m, stories } = await cycle(
-      [item(2, { score: 20, descendants: 5 }), item(1, { score: 10, descendants: 0 })],
+      [item(2, { score: 20, descendants: 5 }), item(1, { score: 0, descendants: 0 })],
       [cached(1), cached(2, { onList: false })], // 2 bounced back
     );
     expect(stories).toEqual(
       byId(
-        cached(1, { rank: 1, lastSeenAt: NOW, score: 10, descendants: 0 }),
+        cached(1, { rank: 1, lastSeenAt: NOW, score: 0, descendants: 0 }),
         cached(2, { rank: 0, lastSeenAt: NOW, score: 20, descendants: 5 }),
       ),
     );
