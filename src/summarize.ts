@@ -18,14 +18,6 @@ export interface SummarizeInput {
   commentsText: string;
 }
 
-export class LLMError extends Error {
-  status?: number;
-  constructor(message: string, status?: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
 /** The user turn for a story: the article prompt, or the discussion-only fallback. */
 export function buildUserMessage(input: SummarizeInput): string {
   return input.articleText ? buildArticlePrompt(input) : buildFallbackPrompt(input);
@@ -60,6 +52,7 @@ ${i.commentsText || "(no comments yet)"}
 In 3-5 sentences, explain what this story is about based on the title and discussion, then 1-2 sentences on how the Hacker News community is reacting. Begin your response with "Article unavailable — ". Keep the whole thing under 120 words.`;
 }
 
+/** Try `fn` up to RETRY_ATTEMPTS times, whatever the failure, and throw the last error. */
 export async function callWithRetry(
   fn: () => Promise<string>,
   baseDelayMs: number = RETRY_BASE_DELAY_MS,
@@ -71,9 +64,6 @@ export async function callWithRetry(
       return await fn();
     } catch (e) {
       lastErr = e;
-      const status = e instanceof LLMError ? e.status : undefined;
-      // Don't retry deterministic 4xx (except 429 rate limit).
-      if (status && status >= 400 && status < 500 && status !== 429) throw e;
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error("summarize failed");
