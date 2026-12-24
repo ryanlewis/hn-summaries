@@ -1,5 +1,12 @@
 // Central configuration. Every tunable lives here.
 
+// Public origin (no trailing slash, no path). Feed lives at <origin>/feed.
+export const PUBLIC_ORIGIN = (
+  process.env.PUBLIC_URL ?? "https://hn.rlew.io"
+)
+  .replace(/\/+$/, "")
+  .replace(/\/feed$/, "");
+
 // --- Data sources ---
 export const HN_BEST_URL = "https://hacker-news.firebaseio.com/v0/beststories.json";
 export const HN_ITEM_URL = (id: number) =>
@@ -64,8 +71,7 @@ export const ARTICLE_FETCH_TIMEOUT_MS = 15_000;
 export const ARTICLE_MAX_BYTES = 500_000; // cap body download before extraction
 export const ARTICLE_TEXT_MAX_CHARS = 12_000; // ~3k tokens fed to the model
 export const SELFPOST_TEXT_MAX_CHARS = 4_000;
-export const USER_AGENT =
-  "Mozilla/5.0 (compatible; HN-Summaries/1.0; +https://hn-summaries.exe.xyz)";
+export const USER_AGENT = `Mozilla/5.0 (compatible; HN-Summaries/1.0; +${PUBLIC_ORIGIN})`;
 
 // --- Browser extraction (tiered fallback) ---
 // When the plain fetch+Readability path fails with a *recoverable* reason, a real
@@ -103,12 +109,6 @@ export const RETRY_BASE_DELAY_MS = 2_000; // 2s, 4s exponential
 // --- Feed ---
 export const DEFAULT_FEED_COUNT = 30;
 export const MAX_FEED_COUNT = 200;
-// Public origin (no trailing slash, no path). Feed lives at <origin>/feed.
-export const PUBLIC_ORIGIN = (
-  process.env.PUBLIC_URL ?? "https://hn.rlew.io"
-)
-  .replace(/\/+$/, "")
-  .replace(/\/feed$/, "");
 export const FEED_PATH = "/feed";
 export const FEED_URL = `${PUBLIC_ORIGIN}${FEED_PATH}`;
 export const REPO_URL = "https://github.com/ryanlewis/hn-summaries";
