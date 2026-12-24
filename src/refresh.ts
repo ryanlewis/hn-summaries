@@ -341,6 +341,7 @@ async function summarizeNew(
 
 /** The cached fallbacks to retry this cycle, in the order to start them. */
 function selectFallbacks(cache: CacheFile): CachedStory[] {
+  if (!FALLBACK_RETRY_ENABLED) return [];
   return Object.values(cache.stories)
     .filter(
       (s) =>
@@ -364,10 +365,13 @@ function selectFallbacks(cache: CacheFile): CachedStory[] {
  * (and recovered sites) can backfill stories already in the cache, which the normal path
  * never re-summarizes.
  */
-async function retryFallbacks(deps: RefreshDeps, cache: CacheFile, limit: LimitFunction) {
+async function retryFallbacks(
+  deps: RefreshDeps,
+  retryable: CachedStory[],
+  limit: LimitFunction,
+) {
   let recovered = 0;
   let deferredByDeadline = 0;
-  const retryable = FALLBACK_RETRY_ENABLED ? selectFallbacks(cache) : [];
   await Promise.all(
     retryable.map((story) =>
       limit(async () => {
@@ -445,9 +449,13 @@ export async function runRefresh(deps: RefreshDeps): Promise<void> {
       }; ${removed} pruned; cache ${Object.keys(cache.stories).length}`,
     );
 
+    // Chosen before new stories are added: one that falls back in this cycle was only just
+    // tried, so its first retry waits for the next.
+    const retryable = selectFallbacks(cache);
+
     const limit = pLimit(CONCURRENCY_LIMIT); // shared by the new stories and the retries
     const added = await summarizeNew(deps, cache, toProcess, rankOf, live, limit);
-    const retried = await retryFallbacks(deps, cache, limit);
+    const retried = await retryFallbacks(deps, retryable, limit);
     const deferredByDeadline = added.deferredByDeadline + retried.deferredByDeadline;
 
     // Size backstop: enforce the hard ceiling after all additions, evicting the

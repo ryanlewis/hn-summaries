@@ -375,10 +375,12 @@ describe("summarizing a new story", () => {
       { title: "T1", url: "https://1.test", articleText: undefined, fallbackReason: "non-html", commentsText: "" },
     ]);
     expect(stories["1"]).toMatchObject({ isFallback: true, fallbackReason: "non-html" });
-    // Suspected bug: the retry pass sees stories added by this same cycle, so a new
-    // fallback is extracted again seconds later and has already spent one of its retries.
+    // Its first retry is the next cycle's, not this one's.
+    expect(m.extracted).toEqual(["https://1.test"]);
+    expect(stories["1"]!.fallbackAttempts).toBeUndefined();
+    await runRefresh(m.deps);
     expect(m.extracted).toEqual(["https://1.test", "https://1.test"]);
-    expect(stories["1"]!.fallbackAttempts).toBe(1);
+    expect(m.saved.stories["1"]!.fallbackAttempts).toBe(1);
   });
 
   test("comments: the first few, in order, as text, cut to length, blanks skipped", async () => {

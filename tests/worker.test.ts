@@ -302,7 +302,7 @@ describe("refresh pipeline with Worker-style deps", () => {
     const renderer = (quickAction: () => Promise<Response>, budgetMs = 60_000) =>
       browserRenderer({ quickAction }, { day: "", msUsed: 0 }, budgetMs, Date.now, 5);
     test.each([
-      // Not tried, so free. The hang happens on the first extraction, before the retry pass.
+      // Not tried, so free. The hang happens on the new story, before the retry pass.
       ["tier off after a hang", renderer(hang), 503, 0],
       ["over the daily budget", renderer(failed, 0), 503, 0],
       // Tried as far as this story ever will be, so counted.
@@ -310,15 +310,21 @@ describe("refresh pipeline with Worker-style deps", () => {
       ["not something a browser can fix", renderer(failed, 0), 200, 1],
       ["no browser tier", undefined, 503, 1],
     ])("%s", async (_name, render, status, attempts) => {
-      stubHN(best, items);
+      // Story 1 is a fallback from an earlier cycle; 5 is new.
+      stubHN([1, 5], { ...items, 5: { ...items[1], id: 5, title: "Five" } });
       const hn = globalThis.fetch;
       globalThis.fetch = (async (url: string | URL) =>
         String(url).startsWith("https://one.test")
           ? new Response("x", { status, headers: { "content-type": "application/pdf" } })
           : hn(url)) as typeof fetch;
-      const m = memoryDeps({
-        extractArticle: (url) => extractArticleTextTiered(url, htmlToArticleText, render),
-      });
+      const cached = {
+        id: 1, title: "One", url: "https://one.test", score: 1, by: "a", time: 1, descendants: 0,
+        summary: "old", isFallback: true, fallbackReason: "timeout", generatedAt: 1, rank: 0,
+      };
+      const m = memoryDeps(
+        { extractArticle: (url) => extractArticleTextTiered(url, htmlToArticleText, render) },
+        { 1: cached },
+      );
       await runRefresh(m.deps);
       const story = m.saved.stories["1"]!;
       expect(story.isFallback).toBe(true);

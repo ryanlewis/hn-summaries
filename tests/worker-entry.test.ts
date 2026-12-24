@@ -235,6 +235,7 @@ describe("scheduled()", () => {
       const { env, rendered } = stubEnv(kv);
       console.log = () => {};
       await worker.scheduled({}, env, {});
+      await worker.scheduled({}, env, {}); // retries the fallback the first run cached
       const { isFallback, fallbackAttempts } = kv.peek("cache").stories["1"];
       process.stdout.write(JSON.stringify({ rendered, isFallback, fallbackAttempts }));
     `;
