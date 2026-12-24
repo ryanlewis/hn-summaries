@@ -22,7 +22,8 @@ export type ExtractFailReason =
 
 export type ExtractionResult =
   | { ok: true; text: string }
-  | { ok: false; reason: ExtractFailReason };
+  // renderSkipped: the browser tier could have helped but wasn't tried (off, or over budget).
+  | { ok: false; reason: ExtractFailReason; renderSkipped?: true };
 
 /** Readability over a chunk of HTML; `url` is the document base URL. */
 export type ParseArticle = (html: string, url: string) => ExtractionResult;
@@ -177,7 +178,7 @@ export async function extractArticleTextTiered(
   // Both tiers failed — return the original fetch-path reason unchanged. It must stay one
   // of the ExtractFailReason literals: it's persisted as fallbackReason, tallied in
   // /status's byReason breakdown, and interpolated into the fallback summarization prompt.
-  return fetched;
+  return rendered.renderSkipped ? { ...fetched, renderSkipped: true } : fetched;
 }
 
 /**

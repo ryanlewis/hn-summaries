@@ -14,7 +14,8 @@ import {
   RETRY_BASE_DELAY_MS,
   WORKER_RUN_BUDGET_MS,
 } from "../src/config.js";
-import { htmlToText } from "../src/dom-linkedom.js";
+import { htmlToArticleText, htmlToText } from "../src/dom-linkedom.js";
+import { extractArticleTextTiered } from "../src/extract.js";
 import { refreshState, runRefresh, type RefreshDeps } from "../src/refresh.js";
 import { browserRenderer, type BrowserBudget } from "../src/worker/browser.js";
 import { gatewayModelId, gatewaySummarizer, responseText } from "../src/worker/summarize.js";
@@ -142,6 +143,21 @@ describe("browser renderer budget", () => {
     expect(budget.msUsed).toBe(900);
   });
 
+  test("Cloudflare is told to give up before the call timeout", async () => {
+    let actionTimeout = 0;
+    const render = browserRenderer(
+      {
+        quickAction: async (_action, options) => (
+          (actionTimeout = options.actionTimeout ?? Infinity), ok("900")
+        ),
+      },
+      { day: "", msUsed: 0 },
+    );
+    await render("https://a.test");
+    expect(actionTimeout).toBeGreaterThan(BROWSER_TIMEOUT_MS);
+    expect(actionTimeout).toBeLessThanOrEqual(BROWSER_CALL_TIMEOUT_MS - 5_000);
+  });
+
   test("a hung render is charged the call timeout and turns the tier off for the run", async () => {
     let calls = 0;
     const budget: BrowserBudget = { day: "", msUsed: 0 };
@@ -154,8 +170,10 @@ describe("browser renderer budget", () => {
     );
     // Two run at once (BROWSER_CONCURRENCY); the third was queued behind them.
     const results = await Promise.all(["a", "b", "c"].map((h) => render(`https://${h}.test`)));
-    expect(results).toEqual(Array(3).fill({ ok: false, reason: "error" }));
-    expect(await render("https://d.test")).toEqual({ ok: false, reason: "error" });
+    const failed = { ok: false as const, reason: "error" as const };
+    const skipped = { ...failed, renderSkipped: true as const };
+    expect(results).toEqual([failed, failed, skipped]);
+    expect(await render("https://d.test")).toEqual(skipped);
     expect(calls).toBe(2);
     expect(budget.msUsed).toBe(2 * 5);
   });
@@ -177,7 +195,7 @@ describe("browser renderer budget", () => {
       5,
     );
     expect(await render("https://a.test")).toEqual({ ok: false, reason: "error" });
-    expect(await render("https://b.test")).toEqual({ ok: false, reason: "error" });
+    expect((await render("https://b.test")).ok).toBe(false);
     expect(calls).toBe(1);
     expect(cancelled).toBe(true);
     expect(budget.msUsed).toBe(900);
@@ -282,6 +300,36 @@ describe("refresh pipeline with Worker-style deps", () => {
     await runRefresh(m.deps);
     expect(Object.keys(m.saved.stories)).toEqual(["2"]);
     expect(refreshState.lastError).toBeNull();
+  });
+
+  describe("a fallback retry and its attempt budget", () => {
+    const failed = async () => new Response("{}", { status: 422, headers: { "x-browser-ms-used": "900" } });
+    const renderer = (quickAction: () => Promise<Response>, budgetMs = 60_000) =>
+      browserRenderer({ quickAction }, { day: "", msUsed: 0 }, budgetMs, Date.now, 5);
+    test.each([
+      // Not tried, so free. The hang happens on the first extraction, before the retry pass.
+      ["tier off after a hang", renderer(hang), 503, 0],
+      ["over the daily budget", renderer(failed, 0), 503, 0],
+      // Tried as far as this story ever will be, so counted.
+      ["the browser ran and failed", renderer(failed), 503, 1],
+      ["not something a browser can fix", renderer(failed, 0), 200, 1],
+      ["no browser tier", undefined, 503, 1],
+    ])("%s", async (_name, render, status, attempts) => {
+      stubHN();
+      const hn = globalThis.fetch;
+      globalThis.fetch = (async (url: string | URL) =>
+        String(url).startsWith("https://one.test")
+          ? new Response("x", { status, headers: { "content-type": "application/pdf" } })
+          : hn(url)) as typeof fetch;
+      const m = memoryDeps({
+        extractArticle: (url) => extractArticleTextTiered(url, htmlToArticleText, render),
+      });
+      await runRefresh(m.deps);
+      const story = m.saved.stories["1"]!;
+      expect(story.isFallback).toBe(true);
+      expect(story.fallbackAttempts).toBe(attempts);
+      expect(story.fallbackReason).toBe(status === 200 ? "non-html" : "error");
+    });
   });
 
   test("a story started at the deadline finishes inside the cron's 15 minutes", () => {

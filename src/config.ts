@@ -181,9 +181,12 @@ export const WORKERS_AI_MAX_TOKENS = 2048;
 export const WORKER_RUN_BUDGET_MS = 8 * 60 * 1000;
 // Per model attempt. The default model takes 2-6 s; the slowest one compared took 29 s.
 export const MODEL_TIMEOUT_MS = 60_000;
-// Per Browser Rendering call: the page load, plus the 30 s Cloudflare allows by default
-// for the action after it. A backstop for a call that never returns.
-export const BROWSER_CALL_TIMEOUT_MS = BROWSER_TIMEOUT_MS + 30_000;
+// Per Browser Rendering call. Cloudflare is asked to give up first: actionTimeout, when
+// set, limits the whole request, page load included
+// (https://developers.cloudflare.com/browser-run/reference/timeouts/; maximum 2 min).
+// The call timeout, 5 s later, is a backstop for a call that never answers.
+export const BROWSER_ACTION_TIMEOUT_MS = BROWSER_TIMEOUT_MS + 25_000;
+export const BROWSER_CALL_TIMEOUT_MS = BROWSER_ACTION_TIMEOUT_MS + 5_000;
 // Browser Rendering (the Worker's browser tier) daily budget, measured from each
 // response's X-Browser-Ms-Used. Workers Paid includes 10 browser hours a month; 15
 // minutes a day keeps a 31-day month under 8. Past the budget, the tier is skipped

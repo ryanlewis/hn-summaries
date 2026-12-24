@@ -5,6 +5,7 @@
 // keeps usage inside the plan's included browser hours.
 import pLimit from "p-limit";
 import {
+  BROWSER_ACTION_TIMEOUT_MS,
   BROWSER_CALL_TIMEOUT_MS,
   BROWSER_CONCURRENCY,
   BROWSER_DAILY_BUDGET_MS,
@@ -26,6 +27,7 @@ export interface ContentRenderer {
 }
 
 const FAILED: ExtractionResult = { ok: false, reason: "error" };
+const SKIPPED: ExtractionResult = { ok: false, reason: "error", renderSkipped: true };
 
 /**
  * Read a body, cancelling it when `signal` aborts. json() can't be interrupted, and in
@@ -62,7 +64,7 @@ export function browserRenderer(
         budget.day = today;
         budget.msUsed = 0;
       }
-      if (timedOut || budget.msUsed >= budgetMs) return FAILED;
+      if (timedOut || budget.msUsed >= budgetMs) return SKIPPED;
 
       // What the call cost, once a response says so (every response below 500 does).
       let used: number | undefined;
@@ -71,6 +73,7 @@ export function browserRenderer(
           const res = await browser.quickAction("content", {
             url,
             gotoOptions: { waitUntil: "networkidle2", timeout: BROWSER_TIMEOUT_MS },
+            actionTimeout: BROWSER_ACTION_TIMEOUT_MS,
             // Text is all Readability needs; skipping the rest saves browser time.
             rejectResourceTypes: ["image", "media", "font", "stylesheet"],
           });
