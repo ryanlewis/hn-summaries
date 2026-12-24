@@ -53,29 +53,11 @@ export async function extractArticleText(
   url: string,
   parse: ParseArticle,
 ): Promise<ExtractionResult> {
-  // Best-effort HEAD pre-check (many servers don't support HEAD — ignore failures).
-  try {
-    const head = await fetch(url, {
-      method: "HEAD",
-      redirect: "follow",
-      signal: AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS),
-      headers: { "user-agent": USER_AGENT },
-    });
-    if (head.ok) {
-      const ct = head.headers.get("content-type") ?? "";
-      if (ct && isBlockedContentType(ct)) return { ok: false, reason: "non-html" };
-      // No content-length / too-large rejection here. The GET path below streams with
-      // a hard byte cap and extracts the (partial) HTML, so a large-but-readable article
-      // is still summarized rather than forced to a discussion-only fallback — which the
-      // browser tier couldn't recover either, since "too-large" isn't browser-recoverable.
-    }
-  } catch {
-    /* ignore — fall through to GET */
-  }
+  if (await headSaysBlocked(url)) return { ok: false, reason: "non-html" };
 
-  let res: Response;
+  let html: string;
   try {
-    res = await fetch(url, {
+    const res = await fetch(url, {
       redirect: "follow",
       signal: AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS),
       headers: {
@@ -83,53 +65,67 @@ export async function extractArticleText(
         accept: "text/html,application/xhtml+xml",
       },
     });
+    if (!res.ok) return { ok: false, reason: "error" };
+
+    const ct = res.headers.get("content-type") ?? "";
+    // If a content-type is present and it's clearly not HTML, bail to fallback.
+    if (ct && !isHtmlContentType(ct)) return { ok: false, reason: "non-html" };
+    if (!res.body) return { ok: false, reason: "error" };
+
+    // Decode only once it is all here: the encoding may be declared in the page, and
+    // neither that declaration nor a multibyte character may be cut at a chunk boundary.
+    html = decodeHtml(await readCapped(res.body), ct);
   } catch (e) {
-    const name = e instanceof Error ? e.name : "";
-    return { ok: false, reason: name === "TimeoutError" ? "timeout" : "error" };
-  }
-
-  if (!res.ok) return { ok: false, reason: "error" };
-
-  const ct = res.headers.get("content-type") ?? "";
-  // If a content-type is present and it's clearly not HTML, bail to fallback.
-  if (ct && !isHtmlContentType(ct)) return { ok: false, reason: "non-html" };
-
-  // Stream the body with a hard byte cap so a giant page can't OOM us. Decode only once
-  // it is all here: the encoding may be declared in the page, and neither that declaration
-  // nor a multibyte character may be cut at a chunk boundary.
-  let html: string;
-  try {
-    const reader = res.body?.getReader();
-    if (!reader) return { ok: false, reason: "error" };
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        chunks.push(value);
-        if (total > ARTICLE_MAX_BYTES) {
-          await reader.cancel().catch(() => {});
-          break; // Readability copes with partial HTML
-        }
-      }
-    }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    html = decodeHtml(bytes, ct);
-  } catch (e) {
-    const name = e instanceof Error ? e.name : "";
-    return { ok: false, reason: name === "TimeoutError" ? "timeout" : "error" };
+    // The timeout covers the body too, so it can surface from the request or the read.
+    const timedOut = e instanceof Error && e.name === "TimeoutError";
+    return { ok: false, reason: timedOut ? "timeout" : "error" };
   }
 
   if (!html.trim()) return { ok: false, reason: "empty" };
 
   return parse(html, url);
+}
+
+/** Best-effort HEAD pre-check (many servers don't support HEAD — ignore failures). */
+async function headSaysBlocked(url: string): Promise<boolean> {
+  try {
+    const head = await fetch(url, {
+      method: "HEAD",
+      redirect: "follow",
+      signal: AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS),
+      headers: { "user-agent": USER_AGENT },
+    });
+    // No content-length / too-large rejection here. The GET streams with a hard byte cap
+    // and extracts the (partial) HTML, so a large-but-readable article is still summarized
+    // rather than forced to a discussion-only fallback — which the browser tier couldn't
+    // recover either, since "too-large" isn't browser-recoverable.
+    return head.ok && isBlockedContentType(head.headers.get("content-type") ?? "");
+  } catch {
+    return false;
+  }
+}
+
+/** Read a body, stopping just past ARTICLE_MAX_BYTES so a giant page can't OOM us. */
+async function readCapped(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total <= ARTICLE_MAX_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    chunks.push(value);
+  }
+  // Over the cap: drop the rest. Readability copes with partial HTML.
+  if (total > ARTICLE_MAX_BYTES) await reader.cancel().catch(() => {});
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 /**
