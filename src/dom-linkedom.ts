@@ -27,14 +27,14 @@ const isHeadContent = (node: any): boolean =>
 function hasSkeleton(document: any): boolean {
   const html = document.documentElement;
   if (html?.localName !== "html") return false;
-  const outside = [...document.childNodes, ...html.childNodes].filter(
+  const parts = [...document.childNodes, ...html.childNodes].filter(
     (node) => node !== html && node.nodeType !== 10 && !isBlank(node),
   );
-  const body = outside.pop();
-  const head = outside.pop();
+  const body = parts.pop();
+  const head = parts.pop();
   return (
     body?.localName === "body" &&
-    outside.length === 0 &&
+    parts.length === 0 &&
     (!head || (head.localName === "head" && [...head.childNodes].every(isHeadContent)))
   );
 }
@@ -73,8 +73,10 @@ function normalizeSkeleton(document: any): void {
   document.appendChild(html);
   // linkedom looks for the title in <head> only; a parser's document.title is the first
   // one anywhere, and Readability uses it to tell the article's heading from the rest.
-  const strayTitle = [...body.getElementsByTagName("title")].find((t) => !t.closest("svg"));
-  if (strayTitle && !document.title) document.title = strayTitle.textContent;
+  if (!document.title) {
+    const stray = [...body.getElementsByTagName("title")].find((t) => !t.closest("svg"));
+    if (stray) document.title = stray.textContent;
+  }
 }
 
 /**
