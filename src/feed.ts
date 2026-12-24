@@ -25,6 +25,18 @@ function feedUrlFor(sort: FeedSort): string {
   return sort === DEFAULT_FEED_SORT ? FEED_URL : `${FEED_URL}?sort=${sort}`;
 }
 
+/** Drop the characters XML 1.0 forbids: no escaping makes them legal, and a single one
+ *  makes a strict parser reject the whole feed. */
+function xmlText(s: string): string {
+  return s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, "");
+}
+
+/** Title text for the CDATA section the `feed` library writes. The library splits only the
+ *  first "]]>", so split any later ones here; otherwise the second ends the section early. */
+function cdataTitle(title: string): string {
+  return xmlText(title).replace(/(?<=\]\]>.*)\]\]>/gs, "]]]]><![CDATA[>");
+}
+
 export function buildFeedXml(
   stories: CachedStory[],
   opts: { count: number; minPoints: number; sort: FeedSort; updatedAt: number },
@@ -54,17 +66,18 @@ export function buildFeedXml(
 
   for (const s of selected) {
     const hnUrl = HN_COMMENTS_URL(s.id);
-    const articleLink = s.url ?? hnUrl;
+    // The `feed` library throws on a URL it can't parse, which would fail the whole feed.
+    const articleLink = s.url && URL.canParse(s.url) ? s.url : hnUrl;
     // Item date = when the summary was generated, so newly-summarized stories surface at the
     // top of a date-sorting reader (the original HN post time left the feed looking frozen).
     const date = new Date(summaryTime(s));
     feed.addItem({
-      title: s.title,
+      title: cdataTitle(s.title),
       id: hnUrl, // stable guid (same story = same id across both sort views)
       link: articleLink, // clicking the title opens the original article
       date,
       published: date,
-      description: buildEntryHtml(s, articleLink, hnUrl, opts.sort, listSize),
+      description: xmlText(buildEntryHtml(s, articleLink, hnUrl, opts.sort, listSize)),
     });
   }
 

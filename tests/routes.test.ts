@@ -2,7 +2,8 @@
 // both runtimes share, over the committed sample cache.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { getStories, type CacheFile } from "../src/cache.js";
+import { JSDOM } from "jsdom";
+import { type CachedStory, getStories, type CacheFile } from "../src/cache.js";
 import { refreshState } from "../src/refresh.js";
 import { route } from "../src/routes.js";
 
@@ -57,6 +58,52 @@ describe("/feed", () => {
     const res = get("/feed", { ...ctx, stories: [] });
     expect(res.status).toBe(503);
     expect(res.headers["retry-after"]).toBe("60");
+  });
+});
+
+describe("/feed with awkward story text", () => {
+  // Render one story with these fields and parse the feed strictly: JSDOM throws on XML
+  // that isn't well-formed.
+  const item = (fields: Partial<CachedStory>) => {
+    const story: CachedStory = { ...stories[0]!, ...fields };
+    const res = get("/feed", { ...ctx, stories: [story] });
+    expect(res.status).toBe(200);
+    const doc = new JSDOM(res.body, { contentType: "application/xml" }).window.document;
+    const text = (tag: string) => doc.querySelector(`item > ${tag}`)?.textContent ?? "";
+    return { title: text("title"), link: text("link"), description: text("description") };
+  };
+
+  test("characters XML forbids are dropped from the title", () => {
+    expect(item({ title: "Back\u0008space \uFFFE\uFFFFtitle" }).title).toBe("Backspace title");
+  });
+
+  test("characters XML forbids are dropped from the summary and author", () => {
+    const { description } = item({ summary: "One\u0000 two\u0001 three", by: "al\u001Fice" });
+    expect(description).toContain("<p>One two three</p>");
+    expect(description).toContain("by alice");
+  });
+
+  test("tabs, newlines and astral characters are kept", () => {
+    expect(item({ title: "a\tb\nc \u{1F600}" }).title).toBe("a\tb\nc \u{1F600}");
+  });
+
+  test("a title can hold ]]> any number of times", () => {
+    for (const title of ["a ]]> b", "a ]]> b ]]> c", "]]>]]>]]>"]) {
+      expect(item({ title }).title).toBe(title);
+    }
+  });
+
+  test("a ]]> left by dropping a character is still escaped", () => {
+    expect(item({ title: "a ]]\u0008> b ]]\u0000> c" }).title).toBe("a ]]> b ]]> c");
+  });
+
+  test("an unparseable article URL links to the HN comments instead", () => {
+    const hnUrl = `https://news.ycombinator.com/item?id=${stories[0]!.id}`;
+    for (const url of ["not a url", "http://", ""]) {
+      const { link, description } = item({ url });
+      expect(link).toBe(hnUrl);
+      expect(description).toContain(`<a href="${hnUrl}">Original article</a>`);
+    }
   });
 });
 
