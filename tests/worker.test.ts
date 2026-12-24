@@ -182,6 +182,25 @@ describe("browser renderer budget", () => {
     expect(cancelled).toBe(true);
     expect(budget.msUsed).toBe(900);
   });
+
+  test("a response that arrives after the timeout is cancelled and not charged again", async () => {
+    let cancelled = false;
+    const budget: BrowserBudget = { day: "", msUsed: 0 };
+    const late = new Response(new ReadableStream({ cancel: () => void (cancelled = true) }), {
+      headers: { "x-browser-ms-used": "900" },
+    });
+    const render = browserRenderer(
+      { quickAction: () => Bun.sleep(20).then(() => late) },
+      budget,
+      60_000,
+      Date.now,
+      5,
+    );
+    expect(await render("https://a.test")).toEqual({ ok: false, reason: "error" });
+    await Bun.sleep(40);
+    expect(cancelled).toBe(true);
+    expect(budget.msUsed).toBe(5);
+  });
 });
 
 describe("refresh pipeline with Worker-style deps", () => {

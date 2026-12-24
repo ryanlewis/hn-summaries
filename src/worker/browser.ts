@@ -27,6 +27,22 @@ export interface ContentRenderer {
 
 const FAILED: ExtractionResult = { ok: false, reason: "error" };
 
+/**
+ * Read a body, cancelling it when `signal` aborts. json() can't be interrupted, and in
+ * workerd pipeThrough()'s signal leaves the connection of a stalled body open.
+ */
+async function readText(body: ReadableStream, signal: AbortSignal): Promise<string> {
+  const reader = body.getReader();
+  signal.addEventListener("abort", () => void reader.cancel().catch(() => {}));
+  const decoder = new TextDecoder();
+  let text = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 export function browserRenderer(
   browser: ContentRenderer,
   budget: BrowserBudget,
@@ -61,13 +77,14 @@ export function browserRenderer(
           const header = res.headers.get("x-browser-ms-used");
           const ms = header === null ? NaN : Number(header); // Number(null) would be 0
           if (Number.isFinite(ms) && ms >= 0) used = ms;
-          if (!res.ok || !res.body) {
+          if (!res.ok || !res.body || signal.aborted) {
             await res.body?.cancel();
             return null;
           }
-          // Piped so that a timeout cancels the body; json() alone can't be interrupted.
-          const text = res.body.pipeThrough(new TransformStream(), { signal });
-          return (await new Response(text).json()) as { success?: boolean; result?: unknown };
+          return JSON.parse(await readText(res.body, signal)) as {
+            success?: boolean;
+            result?: unknown;
+          };
         });
         if (!body?.success || typeof body.result !== "string") return FAILED;
         return htmlToArticleText(body.result, url);
