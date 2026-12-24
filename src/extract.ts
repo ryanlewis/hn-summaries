@@ -4,6 +4,7 @@
 // cast to `any` so the project type-checks without pulling the "DOM" lib (which would
 // collide with Node's global fetch/Response types).
 import { Readability } from "@mozilla/readability";
+import { decodeHtml } from "./charset.js";
 import {
   ARTICLE_FETCH_TIMEOUT_MS,
   ARTICLE_MAX_BYTES,
@@ -92,29 +93,34 @@ export async function extractArticleText(
   // If a content-type is present and it's clearly not HTML, bail to fallback.
   if (ct && !isHtmlContentType(ct)) return { ok: false, reason: "non-html" };
 
-  // Stream the body with a hard byte cap so a giant page can't OOM us. Decode
-  // incrementally with a streaming TextDecoder so a multibyte UTF-8 codepoint split
-  // across a chunk boundary (or at the cap) isn't mangled into a replacement char.
+  // Stream the body with a hard byte cap so a giant page can't OOM us. Decode only once
+  // it is all here: the encoding may be declared in the page, and neither that declaration
+  // nor a multibyte character may be cut at a chunk boundary.
   let html: string;
   try {
     const reader = res.body?.getReader();
     if (!reader) return { ok: false, reason: "error" };
-    const decoder = new TextDecoder("utf-8");
-    html = "";
+    const chunks: Uint8Array[] = [];
     let total = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
         total += value.byteLength;
-        html += decoder.decode(value, { stream: true });
+        chunks.push(value);
         if (total > ARTICLE_MAX_BYTES) {
           await reader.cancel().catch(() => {});
           break; // Readability copes with partial HTML
         }
       }
     }
-    html += decoder.decode(); // flush any bytes still buffered in the decoder
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    html = decodeHtml(bytes, ct);
   } catch (e) {
     const name = e instanceof Error ? e.name : "";
     return { ok: false, reason: name === "TimeoutError" ? "timeout" : "error" };
