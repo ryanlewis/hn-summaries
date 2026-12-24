@@ -161,7 +161,7 @@ Not needed on Workers AI. Create a dedicated gateway with BYOK first (dashboard;
 3. **Provider Keys → Add API Key**: pick the provider (OpenAI or Anthropic) and paste a key from that provider's console, alias **`default`**. The binding path ignores any other alias. Use a key limited to this project with a monthly spend cap set at the provider.
 4. Optionally set a rate limit (for example 120 requests an hour) as a backstop.
 
-Then set the Worker's vars: `AI_GATEWAY_ID=hn-summaries`, `GATEWAY_PROVIDER=openai` (or `anthropic`), `GATEWAY_MODEL=<model>`, either in `wrangler.jsonc` `vars` or in the dashboard. Choosing the provider and model, and the spend, are Ryan's decisions. The cost table above gives the options. Staying on Workers AI costs nothing and needs none of this, though a dedicated gateway is still worth creating so the Worker doesn't share the account-wide `default` gateway.
+Then set the Worker's vars: `AI_GATEWAY_ID=hn-summaries`, `GATEWAY_PROVIDER=openai` (or `anthropic`), `GATEWAY_MODEL=<model>`, in `wrangler.jsonc` `vars`. Choosing the provider and model, and the spend, are Ryan's decisions. The cost table above gives the options. Staying on Workers AI costs nothing and needs none of this, though a dedicated gateway is still worth creating so the Worker doesn't share the account-wide `default` gateway.
 
 ## Settings outside the repo
 
