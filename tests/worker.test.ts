@@ -2,12 +2,24 @@
 // the shared refresh pipeline driven through injected deps (as the cron does).
 import { afterEach, describe, expect, test } from "bun:test";
 import type { CacheFile } from "../src/cache.js";
-import { BROWSER_TIMEOUT_MS, MIN_POINTS_TO_SUMMARIZE } from "../src/config.js";
+import {
+  ARTICLE_FETCH_TIMEOUT_MS,
+  BROWSER_CALL_TIMEOUT_MS,
+  BROWSER_CONCURRENCY,
+  BROWSER_TIMEOUT_MS,
+  CONCURRENCY_LIMIT,
+  MIN_POINTS_TO_SUMMARIZE,
+  MODEL_TIMEOUT_MS,
+  RETRY_ATTEMPTS,
+  RETRY_BASE_DELAY_MS,
+  WORKER_RUN_BUDGET_MS,
+} from "../src/config.js";
 import { htmlToText } from "../src/dom-linkedom.js";
 import { refreshState, runRefresh, type RefreshDeps } from "../src/refresh.js";
 import { browserRenderer, type BrowserBudget } from "../src/worker/browser.js";
 import { gatewayModelId, gatewaySummarizer, responseText } from "../src/worker/summarize.js";
 
+const hang = () => new Promise<never>(() => {});
 const input = { title: "T", url: "https://x.test", articleText: "body", commentsText: "" };
 
 describe("gateway summarizer", () => {
@@ -51,6 +63,35 @@ describe("gateway summarizer", () => {
     await s(input);
     expect(calls[0][0]).toBe("openai/gpt-x");
     expect("max_tokens" in calls[0][1]).toBe(false);
+  });
+
+  test("a hung call is cancelled and retried", async () => {
+    const signals: AbortSignal[] = [];
+    const s = gatewaySummarizer(
+      {
+        run: (_model, _inputs, opts) => {
+          signals.push(opts.signal!);
+          return signals.length === 1 ? hang() : Promise.resolve({ response: "ok" });
+        },
+      },
+      "workers-ai",
+      "@cf/m",
+      20,
+      1,
+    );
+    expect(await s(input)).toBe("ok");
+    expect(signals.map((x) => x.aborted)).toEqual([true, false]);
+    await Bun.sleep(40);
+    expect(signals[1]!.aborted).toBe(false); // the finished call's timer is gone
+  });
+
+  test("gives up when every attempt hangs", async () => {
+    let calls = 0;
+    const s = gatewaySummarizer({ run: () => (calls++, hang()) }, "workers-ai", "@cf/m", 5, 1);
+    // Not `rejects`: Bun blocks on it, so a promise that never settles would hang the run.
+    const err = await s(input).catch((e: Error) => e.message);
+    expect(err).toBe("@cf/m timed out after 5 ms");
+    expect(calls).toBe(RETRY_ATTEMPTS);
   });
 });
 
@@ -97,6 +138,21 @@ describe("browser renderer budget", () => {
       { quickAction: async () => new Response("{}", { status: 422, headers: { "x-browser-ms-used": "900" } }) },
       budget,
     );
+    expect(await render("https://a.test")).toEqual({ ok: false, reason: "error" });
+    expect(budget.msUsed).toBe(900);
+  });
+
+  test("a hung render fails and is charged the timeout", async () => {
+    const budget: BrowserBudget = { day: "", msUsed: 0 };
+    const render = browserRenderer({ quickAction: hang }, budget, 60_000, Date.now, 5);
+    expect(await render("https://a.test")).toEqual({ ok: false, reason: "error" });
+    expect(budget.msUsed).toBe(BROWSER_TIMEOUT_MS);
+  });
+
+  test("a body that never ends fails and is charged what the header says", async () => {
+    const budget: BrowserBudget = { day: "", msUsed: 0 };
+    const stalled = new Response(new ReadableStream(), { headers: { "x-browser-ms-used": "900" } });
+    const render = browserRenderer({ quickAction: async () => stalled }, budget, 60_000, Date.now, 5);
     expect(await render("https://a.test")).toEqual({ ok: false, reason: "error" });
     expect(budget.msUsed).toBe(900);
   });
@@ -161,6 +217,36 @@ describe("refresh pipeline with Worker-style deps", () => {
     expect(m.saved.stories).toEqual({});
     expect(m.saved.updatedAt).toBeGreaterThan(0);
     expect(refreshState.lastDeferredByDeadline).toBe(2);
+  });
+
+  test("a story whose model calls all hang is left for the next cycle, and the rest are saved", async () => {
+    stubHN();
+    const summarize = gatewaySummarizer(
+      {
+        run: (_model, inputs) =>
+          JSON.stringify(inputs).includes("Story title: One")
+            ? hang()
+            : Promise.resolve({ response: "ok" }),
+      },
+      "workers-ai",
+      "@cf/m",
+      5,
+      1,
+    );
+    const m = memoryDeps({ summarize });
+    await runRefresh(m.deps);
+    expect(Object.keys(m.saved.stories)).toEqual(["2"]);
+    expect(refreshState.lastError).toBeNull();
+  });
+
+  test("a story started at the deadline finishes inside the cron's 15 minutes", () => {
+    const hn = 10_000 + 8_000; // the item, then its comments (src/hn.ts)
+    const article = 2 * ARTICLE_FETCH_TIMEOUT_MS; // HEAD, then GET
+    const browser = Math.ceil(CONCURRENCY_LIMIT / BROWSER_CONCURRENCY) * BROWSER_CALL_TIMEOUT_MS;
+    const model = RETRY_ATTEMPTS * MODEL_TIMEOUT_MS + RETRY_BASE_DELAY_MS * (2 ** (RETRY_ATTEMPTS - 1) - 1);
+    const worst = hn + article + browser + model;
+    expect(worst).toBe(384_000);
+    expect(WORKER_RUN_BUDGET_MS + worst).toBeLessThan(15 * 60 * 1000 - 30_000); // 30 s to save
   });
 
   test("a fallback is retried and recovered on the next cycle", async () => {

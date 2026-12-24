@@ -169,9 +169,17 @@ export const GATEWAY_MODEL =
 export const WORKERS_AI_MAX_TOKENS = 2048;
 // A cron invocation is killed after 15 minutes of wall clock, losing the whole cycle.
 // Stop starting new stories this long into a run, leaving 7 minutes for in-flight ones
-// to finish and the cache to be saved. The model call sets no timeout of its own, so
-// this is headroom, not a guarantee.
+// to finish and the cache to be saved. The slowest story, with every call timing out,
+// takes 6 min 24 s: HN item 10 s, comments 8 s, article HEAD and GET 15 s each, three
+// turns of the browser tier at 50 s (CONCURRENCY_LIMIT stories, BROWSER_CONCURRENCY at a
+// time), three model attempts at 60 s, and 6 s of backoff. Re-do the sum, which
+// tests/worker.test.ts checks, before raising any of these.
 export const WORKER_RUN_BUDGET_MS = 8 * 60 * 1000;
+// Per model attempt. The default model takes 2-6 s; the slowest one compared took 29 s.
+export const MODEL_TIMEOUT_MS = 60_000;
+// Per Browser Rendering call: the page load, plus the 30 s Cloudflare allows by default
+// for the action after it. A backstop for a call that never returns.
+export const BROWSER_CALL_TIMEOUT_MS = BROWSER_TIMEOUT_MS + 30_000;
 // Browser Rendering (the Worker's browser tier) daily budget, measured from each
 // response's X-Browser-Ms-Used. Workers Paid includes 10 browser hours a month; 15
 // minutes a day keeps a 31-day month under 8. Past the budget, the tier is skipped

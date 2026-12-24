@@ -7,6 +7,8 @@ import {
   AI_GATEWAY_ID,
   GATEWAY_MODEL,
   GATEWAY_PROVIDER,
+  MODEL_TIMEOUT_MS,
+  RETRY_BASE_DELAY_MS,
   WORKERS_AI_MAX_TOKENS,
   type GatewayProvider,
 } from "../config.js";
@@ -17,10 +19,15 @@ import {
   callWithRetry,
   type SummarizeInput,
 } from "../summarize.js";
+import { withTimeout } from "./timeout.js";
 
 // The one AI binding method used here (a stub in tests).
 export interface GatewayRunner {
-  run(model: string, inputs: unknown, options: { gateway: GatewayOptions }): Promise<unknown>;
+  run(
+    model: string,
+    inputs: unknown,
+    options: { gateway: GatewayOptions; signal?: AbortSignal },
+  ): Promise<unknown>;
 }
 
 export function gatewayModelId(provider: GatewayProvider, model: string): string {
@@ -57,6 +64,8 @@ export function gatewaySummarizer(
   ai: GatewayRunner,
   provider: GatewayProvider = GATEWAY_PROVIDER,
   model: string = GATEWAY_MODEL,
+  timeoutMs: number = MODEL_TIMEOUT_MS,
+  retryDelayMs: number = RETRY_BASE_DELAY_MS,
 ): (input: SummarizeInput) => Promise<string> {
   const id = gatewayModelId(provider, model);
   return (input) =>
@@ -71,11 +80,11 @@ export function gatewaySummarizer(
         provider === "workers-ai"
           ? { messages, max_tokens: WORKERS_AI_MAX_TOKENS }
           : { messages };
-      const out = await ai.run(id, inputs, {
-        gateway: { id: AI_GATEWAY_ID, skipCache: true },
-      });
+      const out = await withTimeout(id, timeoutMs, (signal) =>
+        ai.run(id, inputs, { gateway: { id: AI_GATEWAY_ID, skipCache: true }, signal }),
+      );
       const text = responseText(out);
       if (!text) throw new LLMError(`${id} returned empty content`);
       return text;
-    });
+    }, retryDelayMs);
 }
