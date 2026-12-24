@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { type CachedStory, getStories, type CacheFile } from "../src/cache.js";
+import { OFFLIST_RETENTION_MS } from "../src/config.js";
 import { refreshState } from "../src/refresh.js";
 import { route } from "../src/routes.js";
 
@@ -96,13 +97,42 @@ describe("/feed with awkward story text", () => {
   test("a ]]> left by dropping a character is still escaped", () => {
     expect(item({ title: "a ]]\u0008> b ]]\u0000> c" }).title).toBe("a ]]> b ]]> c");
   });
+});
 
-  test("an unparseable article URL links to the HN comments instead", () => {
-    const hnUrl = `https://news.ycombinator.com/item?id=${stories[0]!.id}`;
-    for (const url of ["not a url", "http://", ""]) {
-      const { link, description } = item({ url });
-      expect(link).toBe(hnUrl);
-      expect(description).toContain(`<a href="${hnUrl}">Original article</a>`);
+describe("article links", () => {
+  const story = stories[0]!;
+  const hnUrl = `https://news.ycombinator.com/item?id=${story.id}`;
+  // Every place a story's article link appears: the feed item's <link> and description,
+  // and the landing-page card's title and "Original article".
+  const articleLinks = (url: string) => {
+    const c = { ...ctx, stories: [{ ...story, url }] };
+    const feed = new JSDOM(get("/feed", c).body, { contentType: "application/xml" }).window.document;
+    const description = new JSDOM(feed.querySelector("item > description")!.textContent!);
+    const page = new JSDOM(get("/", c).body).window.document;
+    return [
+      feed.querySelector("item > link")?.textContent,
+      description.window.document.querySelector("a")!.getAttribute("href"),
+      page.querySelector(".card h3 a")!.getAttribute("href"),
+      page.querySelector(".card .links a")!.getAttribute("href"),
+    ];
+  };
+
+  test("an http or https URL is linked as is", () => {
+    for (const url of ["https://example.com/a?b=1&c=2#d", "http://example.com/"]) {
+      expect(articleLinks(url)).toEqual([url, url, url, url]);
+    }
+  });
+
+  test("any other URL links to the HN comments instead", () => {
+    for (const url of [
+      "not a url",
+      "http://",
+      "",
+      "javascript:alert(1)",
+      "JAVA\tscript:alert(1)",
+      "data:text/html,x",
+    ]) {
+      expect(articleLinks(url)).toEqual([hnUrl, hnUrl, hnUrl, hnUrl]);
     }
   });
 });
@@ -117,6 +147,11 @@ describe("other routes", () => {
     const res = get("/", { ...ctx, extraHeadHtml: "<meta name=x-test>" } as typeof ctx);
     expect(res.body).toContain("summaries by test-model");
     expect(res.body).toContain("<meta name=x-test>");
+  });
+
+  test("landing page states the real off-list retention", () => {
+    const days = OFFLIST_RETENTION_MS / (24 * 60 * 60 * 1000);
+    expect(get("/").body).toContain(`until they age out (${days} days)`);
   });
 
   test("robots and 404", () => {

@@ -10,6 +10,7 @@ import {
   type FeedSort,
   HN_COMMENTS_URL,
   MAX_FEED_COUNT,
+  OFFLIST_RETENTION_MS,
   PUBLIC_ORIGIN,
   REPO_URL,
 } from "./config.js";
@@ -27,6 +28,7 @@ const OG_IMAGE_URL = `${PUBLIC_ORIGIN}/og.png`;
 const OG_IMAGE_ALT = "Hacker News Best, summarized — an RSS feed of AI summaries";
 import type { CachedStory } from "./cache.js";
 import {
+  articleUrl,
   bestListSize,
   escapeAttr,
   escapeHtml,
@@ -42,6 +44,7 @@ function feedUrlFor(sort: FeedSort): string {
 }
 
 const PREVIEW_COUNT = 5;
+const OFFLIST_RETENTION_DAYS = OFFLIST_RETENTION_MS / (24 * 60 * 60 * 1000);
 
 const MONTHS = [
   "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -275,7 +278,7 @@ ${/* Deliberately raw, UNescaped: operator-controlled <head> HTML (analytics tag
   <p class="note">${
     sort === "points"
       ? "Ranked by HN best-list position. A story drops out the instant it leaves the best list — the ⚠ flag marks ones near the bottom, about to roll off."
-      : "Newest summaries first, so the feed keeps moving. Stories that fall off HN’s best list stay here until they age out (7 days); switch to <strong>Top by points</strong> for the live ranking."
+      : `Newest summaries first, so the feed keeps moving. Stories that fall off HN’s best list stay here until they age out (${OFFLIST_RETENTION_DAYS} days); switch to <strong>Top by points</strong> for the live ranking.`
   }</p>
   ${body}
 
@@ -297,7 +300,7 @@ ${/* Deliberately raw, UNescaped: operator-controlled <head> HTML (analytics tag
 
 function renderCard(s: CachedStory, sort: FeedSort, listSize: number): string {
   const hnUrl = HN_COMMENTS_URL(s.id);
-  const articleLink = s.url ?? hnUrl;
+  const articleLink = articleUrl(s);
   const standing = rankStanding(s, listSize);
   // Off-list stories only surface in the rolling "date" view; their stale rank is meaningless,
   // so blank the gutter rather than show a misleading number.

@@ -1,6 +1,6 @@
 // Small shared rendering helpers used by both the RSS renderer (feed.ts) and
 // the HTML landing page (page.ts). Pure string functions — no DOM.
-import { ROLLOFF_WARN_BAND, type FeedSort } from "./config.js";
+import { HN_COMMENTS_URL, ROLLOFF_WARN_BAND, type FeedSort } from "./config.js";
 import type { CachedStory } from "./cache.js";
 
 export function escapeHtml(s: string): string {
@@ -36,6 +36,15 @@ export function siteDomain(url: string | undefined): string {
   } catch {
     return "";
   }
+}
+
+/** Where a story's title links: the article, or the HN comments for a self-post or a URL
+ *  that isn't a valid http(s) one: a `javascript:` URL mustn't reach an href, and the
+ *  `feed` library throws on a URL it can't parse, failing the whole feed. */
+export function articleUrl(s: CachedStory): string {
+  return s.url && URL.canParse(s.url) && /^https?:$/.test(new URL(s.url).protocol)
+    ? s.url
+    : HN_COMMENTS_URL(s.id);
 }
 
 /** "{domain} · {score} points · {n} comments · by {author} · {date}" */

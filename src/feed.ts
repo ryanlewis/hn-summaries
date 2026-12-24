@@ -9,6 +9,7 @@ import {
 } from "./config.js";
 import type { CachedStory } from "./cache.js";
 import {
+  articleUrl,
   bestListSize,
   escapeAttr,
   escapeHtml,
@@ -66,8 +67,7 @@ export function buildFeedXml(
 
   for (const s of selected) {
     const hnUrl = HN_COMMENTS_URL(s.id);
-    // The `feed` library throws on a URL it can't parse, which would fail the whole feed.
-    const articleLink = s.url && URL.canParse(s.url) ? s.url : hnUrl;
+    const articleLink = articleUrl(s);
     // Item date = when the summary was generated, so newly-summarized stories surface at the
     // top of a date-sorting reader (the original HN post time left the feed looking frozen).
     const date = new Date(summaryTime(s));
