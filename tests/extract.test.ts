@@ -93,7 +93,7 @@ describe("tiered extraction (fetch guards)", () => {
     globalThis.fetch = realFetch;
   });
 
-  function serve(body: string | Uint8Array, init: ResponseInit) {
+  function serve(body: string | Uint8Array | ReadableStream, init: ResponseInit) {
     globalThis.fetch = (async (_url: unknown, opts?: RequestInit) => {
       if (opts?.method === "HEAD") return new Response(null, init);
       return new Response(body, init);
@@ -146,5 +146,92 @@ describe("tiered extraction (fetch guards)", () => {
     serve(fixture("js-shell.html"), { headers: { "content-type": "text/html" } });
     const r = await extractArticleTextTiered(URL_, linkedom.htmlToArticleText);
     expect(r).toEqual({ ok: false, reason: "empty" });
+  });
+
+  describe("page charset", () => {
+    // Latin-1 string to bytes, so each test spells out the bytes on the wire.
+    const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+    const decoded = async (body: Uint8Array | ReadableStream, contentType = "text/html") => {
+      serve(body, { headers: { "content-type": contentType } });
+      const r = await extractArticleTextTiered(URL_, (html) => ({ ok: true, text: html }));
+      return r.ok ? r.text : r.reason;
+    };
+    const chunked = (body: Uint8Array, size: number) =>
+      new ReadableStream({
+        start(c) {
+          for (let i = 0; i < body.length; i += size) c.enqueue(body.slice(i, i + size));
+          c.close();
+        },
+      });
+
+    test("the content-type charset, however it is quoted or cased", async () => {
+      for (const ct of [
+        "text/html; charset=iso-8859-1",
+        'text/html; charset="iso-8859-1"',
+        "Text/HTML;CHARSET=ISO-8859-1",
+        "text/html; charset = 'Latin1' ; x=y",
+      ]) {
+        expect(await decoded(bytes("caf\xe9"), ct)).toBe("caf\u00e9");
+      }
+    });
+
+    test("legacy multi-byte and Cyrillic encodings", async () => {
+      expect(await decoded(bytes("\x93\xfa\x96\x7b"), "text/html; charset=Shift_JIS")).toBe("日本");
+      expect(await decoded(bytes("\xc4\xe3\xba\xc3"), "text/html; charset=gb2312")).toBe("你好");
+      expect(await decoded(bytes("\xc7\xd1\xb1\xdb"), "text/html; charset=euc-kr")).toBe("한글");
+      expect(await decoded(bytes("\xcc\xe8\xf0"), "text/html; charset=windows-1251")).toBe("Мир");
+    });
+
+    test("a <meta> declaration, when the header has no usable charset", async () => {
+      for (const meta of [
+        "<meta charset=windows-1251>",
+        "<META name=x CharSet='Windows-1251' />",
+        '<meta http-equiv="Content-Type" content="text/html; charset=windows-1251">',
+        "<meta content='text/html;charset=windows-1251' http-equiv=content-type>",
+        "<meta charset=bogus><meta charset=windows-1251>",
+        '<!-- <meta charset=koi8-r> --><a title="<meta charset=koi8-r>"><meta charset=windows-1251>',
+        '<meta name=x content="stray""><meta charset="windows-1251">',
+        "<meta name=description content='charset=koi8-r'><meta charset=windows-1251>",
+      ]) {
+        const page = bytes(`<html><head>${meta}</head>\xcc\xe8\xf0`);
+        expect(await decoded(page)).toEndWith("Мир");
+        expect(await decoded(page, "text/html; charset=nonsense")).toEndWith("Мир");
+      }
+    });
+
+    test("a declaration and characters split across chunks", async () => {
+      const page = bytes("<head><meta charset=shift_jis></head>\x93\xfa\x96\x7b");
+      for (const size of [1, 7, 38]) {
+        expect(await decoded(chunked(page, size))).toEndWith("</head>日本");
+      }
+    });
+
+    test("BOM beats header, header beats meta", async () => {
+      const meta = "<meta charset=windows-1251>";
+      const latin1 = "text/html; charset=iso-8859-1";
+      expect(await decoded(bytes(`\xef\xbb\xbf${meta}\xc3\xa9`), latin1)).toBe(`${meta}\u00e9`);
+      expect(await decoded(bytes("\xff\xfeh\0i\0"), latin1)).toBe("hi");
+      expect(await decoded(bytes("\xfe\xff\0h\0i"), latin1)).toBe("hi");
+      expect(await decoded(bytes(`${meta}\xe9`), latin1)).toBe(`${meta}\u00e9`);
+    });
+
+    test("otherwise UTF-8, as before", async () => {
+      const e = "\xc3\xa9";
+      const pages: [string, string?][] = [
+        [e],
+        [e, "text/html; charset=utf-8"],
+        [e, "text/html; charset=nonsense"],
+        [e, "text/html; charset="],
+        [`<meta charset=utf-16>${e}`], // readable as ASCII, so it can't be UTF-16
+        [`<meta charset=nonsense>${e}`],
+        [`${" ".repeat(1024)}<meta charset=windows-1251>${e}`], // past the first 1024 bytes
+      ];
+      for (const [page, ct] of pages) {
+        expect(await decoded(bytes(page), ct)).toEndWith("\u00e9");
+      }
+      expect(await decoded(chunked(bytes(e + e), 1))).toBe("\u00e9\u00e9");
+      expect(await decoded(bytes("ok \xe9"))).toBe("ok \ufffd");
+      expect(await decoded(bytes("ok \xc3"))).toBe("ok \ufffd");
+    });
   });
 });
