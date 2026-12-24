@@ -15,7 +15,6 @@
     "@mozilla/readability": "0.6.0",
     "feed": "6.0.0",
     "linkedom": "0.18.15",
-    "ls": "1.0.0",
     "p-limit": "7.3.3"
   },
   "devDependencies": {
