@@ -180,15 +180,18 @@ export async function extractArticleTextTiered(
   return fetched;
 }
 
-/** Pre-clean an HN comment / self-post body so block breaks survive textContent. */
+/**
+ * Pre-clean an HN comment / self-post body so block breaks survive textContent. HN
+ * separates paragraphs with a bare `<p>`; a closed one yields two breaks, which tidyText
+ * collapses. `<pre>` is left alone, so code keeps its lines and indentation.
+ */
 export function commentMarkupForText(html: string): string {
   return String(html)
-    .replace(/<\/p>/gi, "\n\n")
-    .replace(/<p[^>]*>/gi, "")
+    .replace(/<\/?p(?:\s[^>]*)?>\s*/gi, "\n\n")
     .replace(/<br\s*\/?>/gi, "\n");
 }
 
-/** Collapse the blank-line runs textContent leaves behind. */
+/** Collapse the blank-line runs textContent leaves behind, keeping a first line's indent. */
 export function tidyText(text: string): string {
-  return text.replace(/\n{3,}/g, "\n\n").trim();
+  return text.replace(/\n{3,}/g, "\n\n").replace(/^\s*\n/, "").trimEnd();
 }

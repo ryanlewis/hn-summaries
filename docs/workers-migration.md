@@ -189,4 +189,3 @@ There is no VM to go back to. Roll back a bad deploy with `bunx wrangler rollbac
 - **`quickAction()` doesn't run under plain `wrangler dev`.** It needs `--remote`. Locally the tier fails and the story is a fallback, which is fine for testing the rest.
 - **The AI binding always calls the real service, even in `wrangler dev`.** Local test runs use real Workers AI neurons (a few hundred per run).
 - **Named AI Gateways must exist before use.** A request naming a missing gateway gets 2001 "Please configure AI Gateway in the Cloudflare dashboard". Only `default` is created on first use.
-- **HN comments lose paragraph breaks.** HN separates paragraphs with a bare `<p>`, and `htmlToText` only turns `</p>` into a break, so paragraphs run together. The VM did this too, so the migration kept it.
