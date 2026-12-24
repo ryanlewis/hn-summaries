@@ -1,10 +1,20 @@
 // Extraction over the committed fixtures: the Worker's linkedom DOM must give the same
 // text as jsdom, and the fetch tier's guards must route to the right outcome.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as jsdom from "./dom-jsdom.js";
 import * as linkedom from "../src/dom-linkedom.js";
-import { extractArticleTextTiered, type ExtractionResult } from "../src/extract.js";
+import {
+  ARTICLE_FETCH_TIMEOUT_MS,
+  ARTICLE_MAX_BYTES,
+  ARTICLE_TEXT_MAX_CHARS,
+  USER_AGENT,
+} from "../src/config.js";
+import {
+  extractArticleTextTiered,
+  readableText,
+  type ExtractionResult,
+} from "../src/extract.js";
 import { runRefresh } from "../src/refresh.js";
 
 const fixture = (name: string) =>
@@ -34,6 +44,23 @@ describe("Readability over fixtures", () => {
   test("blank HTML is empty", () => {
     expect(linkedom.htmlToArticleText("  \n", URL_)).toEqual({ ok: false, reason: "empty" });
   });
+
+  test("a long article is cut to the text cap", () => {
+    const words = "word ".repeat(ARTICLE_TEXT_MAX_CHARS).trim();
+    expect(linkedom.htmlToArticleText(`<p>${words}</p>`, URL_)).toEqual({
+      ok: true,
+      text: words.slice(0, ARTICLE_TEXT_MAX_CHARS),
+    });
+  });
+
+  test("trailing spaces and blank lines are dropped", () => {
+    const html = "<pre>first  \n\n \n  second</pre>";
+    expect(linkedom.htmlToArticleText(html, URL_)).toEqual({ ok: true, text: "first\n  second" });
+  });
+
+  test("Readability throwing is an error", () => {
+    expect(readableText(null)).toEqual({ ok: false, reason: "error" });
+  });
 });
 
 describe("pages without a full <html>/<head>/<body>: same text as jsdom", () => {
@@ -54,6 +81,9 @@ describe("pages without a full <html>/<head>/<body>: same text as jsdom", () => 
     "content after an early </html>": `<html><head>${title}</head><body>${P}</body></html>${PP}`,
     "wrapper tags only in a comment, script and attribute":
       `<!-- <body> -->${title}<script>var s = "<html><body>";</script><article title="<body>">${PP}</article>`,
+    // Readability filters a hidden body differently, so the attributes must be carried over.
+    "attributes on a body with no head":
+      `${title}<body style="display:none"><nav class="sidebar"><p>Popular posts</p></nav><article>${PP}</article></body>`,
     "title after body content": `<p>Stray words</p>${title}<article>${h1}${PP}</article>`,
   };
   for (const [name, html] of Object.entries(readable)) {
@@ -139,11 +169,18 @@ describe("tiered extraction (fetch guards)", () => {
     globalThis.fetch = realFetch;
   });
 
-  function serve(body: string | Uint8Array | ReadableStream, init: ResponseInit) {
-    globalThis.fetch = (async (_url: unknown, opts?: RequestInit) => {
-      if (opts?.method === "HEAD") return new Response(null, init);
-      return new Response(body, init);
+  /** Stub both requests; a handler that throws is a request that fails. */
+  function stubFetch(head: () => Response, get: () => Response) {
+    const calls: { url: unknown; opts?: RequestInit }[] = [];
+    globalThis.fetch = (async (url: unknown, opts?: RequestInit) => {
+      calls.push({ url, opts });
+      return opts?.method === "HEAD" ? head() : get();
     }) as typeof fetch;
+    return calls;
+  }
+
+  function serve(body: string | Uint8Array | ReadableStream, init: ResponseInit) {
+    return stubFetch(() => new Response(null, init), () => new Response(body, init));
   }
 
   let renders: string[];
@@ -192,6 +229,159 @@ describe("tiered extraction (fetch guards)", () => {
     serve(fixture("js-shell.html"), { headers: { "content-type": "text/html" } });
     const r = await extractArticleTextTiered(URL_, linkedom.htmlToArticleText);
     expect(r).toEqual({ ok: false, reason: "empty" });
+  });
+
+  describe("fetching the page", () => {
+    const HTML = { headers: { "content-type": "text/html" } };
+    const typed = (type: string, status = 200) =>
+      new Response(null, { status, headers: { "content-type": type } });
+    const fail = (error: Error) => () => {
+      throw error;
+    };
+    const timedOut = new DOMException("The operation timed out.", "TimeoutError");
+    const refused = new TypeError("Unable to connect");
+
+    /** The page's HTML as handed to the parser, or the reason it never got there. */
+    const fetched = async () => {
+      const r = await extractArticleTextTiered(URL_, (html, url) => {
+        expect(url).toBe(URL_);
+        return { ok: true, text: html };
+      });
+      return r.ok ? { html: r.text } : r.reason;
+    };
+
+    test("a HEAD with a blocked content type stops before the GET", async () => {
+      for (const type of [
+        "application/pdf",
+        "Application/PDF; qs=0.001",
+        "video/mp4",
+        "audio/mpeg",
+        "image/png",
+        "application/octet-stream",
+        "application/zip",
+      ]) {
+        const calls = stubFetch(() => typed(type), () => new Response("page", HTML));
+        expect(await fetched()).toBe("non-html");
+        expect(calls.map((c) => c.opts?.method)).toEqual(["HEAD"]);
+      }
+    });
+
+    test("a HEAD that says nothing useful falls through to the GET", async () => {
+      const heads: Record<string, () => Response> = {
+        "request fails": fail(refused),
+        "request times out": fail(timedOut),
+        "not ok, whatever its type": () => typed("application/pdf", 405),
+        "no content type": () => new Response(null),
+      };
+      for (const [name, head] of Object.entries(heads)) {
+        const calls = stubFetch(head, () => new Response("page", HTML));
+        expect([name, await fetched()]).toEqual([name, { html: "page" }]);
+        expect(calls).toHaveLength(2);
+      }
+    });
+
+    test("a GET that fails is a timeout or an error", async () => {
+      stubFetch(() => typed("text/html"), fail(timedOut));
+      expect(await fetched()).toBe("timeout");
+      stubFetch(() => typed("text/html"), fail(refused));
+      expect(await fetched()).toBe("error");
+    });
+
+    test("so is a body that fails part-way", async () => {
+      const failing = (error: Error) => {
+        let pulls = 0;
+        return new ReadableStream({
+          pull(c) {
+            if (pulls++ === 0) c.enqueue(new TextEncoder().encode("<p>half a page"));
+            else c.error(error);
+          },
+        });
+      };
+      serve(failing(timedOut), HTML);
+      expect(await fetched()).toBe("timeout");
+      serve(failing(refused), HTML);
+      expect(await fetched()).toBe("error");
+    });
+
+    test("no body is an error, a blank one is empty", async () => {
+      stubFetch(() => typed("text/html"), () => new Response(null, HTML));
+      expect(await fetched()).toBe("error");
+      for (const blank of ["", " \n\t"]) {
+        serve(blank, HTML);
+        expect(await fetched()).toBe("empty");
+      }
+    });
+
+    test("the GET's content type decides: HTML, XHTML or missing is read", async () => {
+      for (const type of ["Text/HTML; charset=utf-8", "application/xhtml+xml"]) {
+        serve("page", { headers: { "content-type": type } });
+        expect(await fetched()).toEqual({ html: "page" });
+      }
+      serve(new TextEncoder().encode("page"), {}); // a string body would get a type
+      expect(await fetched()).toEqual({ html: "page" });
+      serve("page", { headers: { "content-type": "text/plain" } });
+      expect(await fetched()).toBe("non-html");
+    });
+
+    describe("byte cap", () => {
+      const CHUNK = ARTICLE_MAX_BYTES / 5;
+
+      /** Serve `count` chunks, pulled one at a time, and record what the reader does. */
+      function serveChunks(count: number, onCancel = () => {}) {
+        const seen = { pulls: 0, cancelled: false };
+        const body = new ReadableStream(
+          {
+            pull(c) {
+              if (seen.pulls === count) return c.close();
+              seen.pulls++;
+              c.enqueue(new Uint8Array(CHUNK).fill(97));
+            },
+            cancel() {
+              seen.cancelled = true;
+              onCancel();
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        serve(body, HTML);
+        return seen;
+      }
+
+      test("a page exactly at the cap is read whole", async () => {
+        const seen = serveChunks(5);
+        expect(await fetched()).toEqual({ html: "a".repeat(ARTICLE_MAX_BYTES) });
+        expect(seen).toEqual({ pulls: 5, cancelled: false });
+      });
+
+      test("past it, reading stops and what arrived is still extracted", async () => {
+        const seen = serveChunks(20);
+        // The chunk that crosses the cap is kept.
+        expect(await fetched()).toEqual({ html: "a".repeat(6 * CHUNK) });
+        expect(seen).toEqual({ pulls: 6, cancelled: true });
+      });
+
+      test("a failing cancel doesn't lose the page", async () => {
+        serveChunks(20, fail(refused));
+        expect(await fetched()).toEqual({ html: "a".repeat(6 * CHUNK) });
+      });
+    });
+
+    test("both requests identify us and carry their own timeout", async () => {
+      const timeout = spyOn(AbortSignal, "timeout");
+      try {
+        const calls = serve("page", HTML);
+        await fetched();
+        expect(calls.map((c) => c.url)).toEqual([URL_, URL_]);
+        expect(calls.map((c) => c.opts?.headers)).toEqual([
+          { "user-agent": USER_AGENT },
+          { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml" },
+        ]);
+        expect(timeout.mock.calls).toEqual([[ARTICLE_FETCH_TIMEOUT_MS], [ARTICLE_FETCH_TIMEOUT_MS]]);
+        calls.forEach((c, i) => expect(c.opts?.signal).toBe(timeout.mock.results[i].value));
+      } finally {
+        timeout.mockRestore();
+      }
+    });
   });
 
   describe("page charset", () => {
