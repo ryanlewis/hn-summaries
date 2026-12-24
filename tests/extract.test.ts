@@ -35,6 +35,43 @@ describe("Readability over fixtures", () => {
   });
 });
 
+describe("pages without a full <html>/<head>/<body>: same text as jsdom", () => {
+  const sentence = "A paragraph of prose, long enough for Readability to score it as content. ";
+  const P = `<p>${sentence.repeat(5)}</p>`;
+  const PP = P + P;
+  const title = "<title>A page title</title>";
+  const h1 = "<h1>A page title</h1>";
+  const readable: Record<string, string> = {
+    "doctype, no wrapper tags": `<!DOCTYPE html>${title}<meta charset=utf-8><article>${PP}</article>`,
+    "no doctype, no wrapper tags": `${title}<meta charset=utf-8><article>${PP}</article>`,
+    "head and body, no html": `<head>${title}</head><body>${PP}</body>`,
+    "html, no body": `<!DOCTYPE html><html>${title}${PP}</html>`,
+    "html and head, no body": `<!DOCTYPE html><html><head>${title}</head>${PP}</html>`,
+    "plain text": sentence.repeat(10),
+    "body content inside head": `<html><head>${title}${PP}</head><body>${P}</body></html>`,
+    "content after an early </body>": `<html><head>${title}</head><body>${P}</body>${PP}</html>`,
+    "content after an early </html>": `<html><head>${title}</head><body>${P}</body></html>${PP}`,
+    "wrapper tags only in a comment, script and attribute":
+      `<!-- <body> -->${title}<script>var s = "<html><body>";</script><article title="<body>">${PP}</article>`,
+    "title after body content": `<p>Stray words</p>${title}<article>${h1}${PP}</article>`,
+  };
+  for (const [name, html] of Object.entries(readable)) {
+    test(name, () => {
+      const expected = jsdom.htmlToArticleText(html, URL_);
+      expect(expected.ok).toBe(true);
+      expect(linkedom.htmlToArticleText(html, URL_)).toEqual(expected);
+    });
+  }
+
+  test("a page cut off inside its head is still empty", () => {
+    for (const cut of ["<scr", "<script>var a = 1;</script><scr", "<title>A page</title><sty"]) {
+      const html = `<!DOCTYPE html><html><head><meta charset=utf-8>${cut}`;
+      expect(jsdom.htmlToArticleText(html, URL_)).toEqual({ ok: false, reason: "empty" });
+      expect(linkedom.htmlToArticleText(html, URL_)).toEqual({ ok: false, reason: "empty" });
+    }
+  });
+});
+
 describe("htmlToText (HN comment bodies)", () => {
   const samples = [
     "Plain text with &amp; entities &lt;b&gt; &#x27;quoted&#x27;",
