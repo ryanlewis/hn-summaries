@@ -24,25 +24,25 @@ flowchart TD
     Sweep --> Scores["refresh score + comment count<br/>on cached stories"]
     Sweep --> Gate{"new story<br/>≥ MIN_POINTS_TO_SUMMARIZE?"}
     Gate -->|"no"| Skip["skip — reconsidered next cycle"]
-    Gate -->|"yes"| Extract["fetch &amp; extract article text<br/>(Readability/jsdom)"]
+    Gate -->|"yes"| Extract["fetch &amp; extract article text<br/>(Readability/linkedom)"]
     Extract -->|"non-HTML / paywall / no URL"| Fallback["fall back to the discussion"]
-    Extract --> Summarize["summarize<br/>(exe.dev ChatGPT/Codex proxy — gpt-6.1-sol)"]
+    Extract --> Summarize["summarize<br/>(Workers AI via AI Gateway)"]
     Fallback --> Summarize
-    Summarize --> Cache["JSON cache<br/>(data/cache.json)"]
+    Summarize --> Cache["JSON cache<br/>(Workers KV)"]
     Scores --> Cache
     Cache --> Feed["/feed (RSS 2.0)"]
     Cache --> Landing["/ (HTML landing)"]
 ```
 
-A single long-running Bun process refreshes the best list **hourly** and serves the feed from an in-memory + on-disk cache.
+It runs as a Cloudflare Worker. An hourly cron trigger refreshes the best list and saves the cache to KV as one JSON document; requests are rendered from that document.
 
 Each cycle starts with one metadata sweep over the whole best list, which does two jobs. It **refreshes the score and comment count** on stories already cached — a story is summarized as it *enters* the list, so without this it would keep its entry-day figures forever and `?min_points` would filter on a stale number. And it **gates what gets summarized**: only stories that have reached `MIN_POINTS_TO_SUMMARIZE` (default `300`) are worth the LLM call. Anything below is left uncached and reconsidered next cycle, so it's picked up the moment it crosses — by which point its discussion has enough substance to summarize. Set the threshold to `0` to summarize everything that touches the list (~100/day); the default admits ~13/day.
 
 A story that temporarily drops off the best list keeps its summary, so it isn't re-summarized when it bounces back; it's dropped once it's been off the list past the retention window (`OFFLIST_RETENTION_MS`). A hard ceiling (`MAX_CACHE_STORIES`) caps total cache size as a backstop — on-list stories are never evicted, the oldest off-list summaries go first.
 
-Article text is extracted in tiers: a plain fetch + [Readability](https://github.com/mozilla/readability), then — only on a recoverable failure — a headless-browser render (Chromium via `Bun.WebView`) for JS-heavy pages, and finally a discussion-only fallback. Stories stuck on the fallback are re-extracted on later cycles (a bounded self-healing pass), so a page that was transiently down or needs JS recovers without a manual nudge.
+Article text is extracted in tiers: a plain fetch + [Readability](https://github.com/mozilla/readability), then — only on a recoverable failure — a headless-browser render (Cloudflare Browser Rendering, within a daily time budget) for JS-heavy pages, and finally a discussion-only fallback. Stories stuck on the fallback are re-extracted on later cycles (a bounded self-healing pass), so a page that was transiently down or needs JS recovers without a manual nudge.
 
-Summaries are generated through the exe.dev internal proxies, which authenticate the VM automatically — **no API key is stored anywhere**. Two backends are selectable via `SUMMARY_PROVIDER`: the [ChatGPT/Codex proxy](https://exe.dev/docs/integrations-github) (`gpt-6.1-sol`, default — draws on the ChatGPT subscription rather than the metered token allowance) or the [LLM gateway](https://exe.dev/docs/shelley/llm-gateway) (`claude-sonnet-4-6`).
+Summaries come from a [Workers AI](https://developers.cloudflare.com/workers-ai/) model, `deepseek-v4.1-flash-1017` by default, called through [AI Gateway](https://developers.cloudflare.com/ai-gateway/) over the Worker's AI binding, so **the Worker holds no API key**. An OpenAI or Anthropic model can be used instead, with its key stored in the gateway: see [docs/workers-migration.md](docs/workers-migration.md#summaries-ai-gateway-over-the-ai-binding).
 
 ### Endpoints
 
@@ -56,65 +56,65 @@ Summaries are generated through the exe.dev internal proxies, which authenticate
 
 ## Running locally
 
-Requires [Bun](https://bun.sh) ≥1.3.12 — `Bun.WebView`, which powers the browser extraction tier, shipped in 1.3.12. Dev and deploy run 1.4.2, recorded in `.bun-version`. That file is there for version managers and CI to read: Bun itself ignores it, so an older Bun still starts — the browser tier just silently stops working. Bun runs the TypeScript directly: no build step, no bundler, no `tsx`. Summarization needs to run on an exe.dev VM (for the keyless proxies) — or point the endpoints at your own OpenAI/Anthropic-compatible services. The browser tier additionally needs a Chrome/Chromium binary — install one with `bun run install-browser` (Playwright's Chromium), put one on `$PATH`, or point `BUN_CHROME_PATH` at it; the app auto-resolves whichever it finds at startup. Disable the tier with `BROWSER_FALLBACK_ENABLED=false`.
+Requires [Bun](https://bun.sh), which runs the tests, the scripts and the preview server. CI uses the version in `.bun-version`.
 
 ```bash
 bun install
-bun start            # bun index.ts — serves on :8000, runs the first refresh on boot
-bun run dev          # offline dev: serve the fixture, skip refresh (no VM needed)
-bun run typecheck    # tsc --noEmit
+bun run dev          # offline preview on :8000 (set PORT to change it)
+bun run typecheck    # tsc, then `wrangler types` and tsc over src/worker
+bun test
+bun run worker:dev   # the real Worker, locally (wrangler dev)
 ```
 
-The first boot summarizes whichever best-list stories clear `MIN_POINTS_TO_SUMMARIZE` — around 25-30 of the ~200 at the default threshold, capped at `MAX_NEW_PER_REFRESH` (60) per cycle. `/feed` returns `503` until the cache has entries. The cache persists to `data/cache.json` (gitignored), so restarts are instant.
+`bun run dev` renders the page and feed from a committed sample cache (`fixtures/cache.sample.json`) and serves `public/`. It needs no network and no Cloudflare login, and never refreshes.
 
-**Working on the UI offline:** `bun run dev` serves a committed sample cache (`fixtures/cache.sample.json`) and skips the refresh loop, so the page and feed render instantly with no network and no summarization cost — handy since the real pipeline only runs on an exe.dev VM. It's `CACHE_PATH=fixtures/cache.sample.json REFRESH_DISABLED=1 bun index.ts`; both env vars are documented in [`src/config.ts`](src/config.ts).
+`bun run worker:dev` runs the Worker with a local KV. Its AI binding still calls the real Workers AI, so it needs a Cloudflare login and uses real quota.
 
 ### Configuration
 
-Environment variables:
+Set these as `vars` in `wrangler.jsonc`:
 
 | Var | Default | Purpose |
 |---|---|---|
-| `PORT` | `8000` | Listen port. |
 | `PUBLIC_URL` | `https://hn.rlew.io` | Canonical origin used in the feed's self-link and the landing page. |
-| `SUMMARY_PROVIDER` | `openai-responses` | Backend: `openai-responses` (ChatGPT/Codex proxy) or `anthropic` (LLM gateway). |
-| `OPENAI_ENDPOINT` / `OPENAI_MODEL` | ChatGPT proxy · `gpt-6.1-sol` | Used when provider is `openai-responses`. |
-| `LLM_ENDPOINT` / `LLM_MODEL` | LLM gateway · `claude-sonnet-4-6` | Used when provider is `anthropic`. |
+| `MIN_POINTS_TO_SUMMARIZE` | `300` | Points a story needs before it is summarized. |
+| `GATEWAY_PROVIDER` / `GATEWAY_MODEL` | `workers-ai` · `@cf/deepseek-ai/deepseek-v4.1-flash-1017` | Summary model. The provider can also be `openai` or `anthropic`. |
+| `AI_GATEWAY_ID` | `default` | The AI Gateway that model calls go through. |
+| `BROWSER_DAILY_BUDGET_MS` | `900000` | Browser Rendering time allowed per UTC day. `0` turns the tier off. |
+| `EXTRA_HEAD_HTML` | none | Raw HTML added to the landing page's `<head>`, such as an analytics tag. Set it with `wrangler secret put EXTRA_HEAD_HTML` to keep it out of git. |
 
-Everything else — refresh interval, concurrency, article-size caps, per-refresh cost cap, off-list retention, cache size cap, comment count — lives in [`src/config.ts`](src/config.ts).
+Everything else — concurrency, article-size caps, per-refresh cost cap, off-list retention, cache size cap, comment count — lives in [`src/config.ts`](src/config.ts).
 
 ## Project layout
 
 ```
-index.ts             entrypoint: start server, refresh on boot, schedule hourly
-src/config.ts        all checked-in tunables
-src/options.ts       local (gitignored) per-deployment options, e.g. <head> injection
-src/hn.ts            Hacker News Firebase API client
-src/extract.ts       article fetch (content-type/size guards) + Readability; HTML→text
-src/extract-browser.ts  headless-browser (Bun.WebView) extraction fallback tier
-src/summarize.ts     summarization backends (ChatGPT proxy + LLM gateway), prompts, retry
-src/cache.ts         JSON cache (in-memory singleton, atomic write, prune)
-src/refresh.ts       refresh pipeline (bounded concurrency, fallback-retry pass)
-src/feed.ts          RSS 2.0 rendering
-src/page.ts          HTML landing page (+ OG/Twitter cards, RSS autodiscovery, canonical)
-src/html.ts          shared rendering helpers (escaping, domain, stats)
-src/server.ts        node:http server + static assets (favicons, og.png) + robots.txt
-public/              favicons + og.png social card (orange "AI" mark)
-fixtures/            cache.sample.json — sample cache for offline `bun run dev`
-hn-summaries.service systemd unit
+src/worker/index.ts      Worker entry: serve requests from KV, refresh on the hourly cron
+src/worker/store.ts      KV layout: the cache document and the refresh telemetry
+src/worker/browser.ts    Browser Rendering extraction tier + daily time budget
+src/worker/summarize.ts  model call through AI Gateway
+src/config.ts            all checked-in tunables
+src/hn.ts                Hacker News Firebase API client
+src/extract.ts           article fetch (content-type/size guards) + Readability
+src/dom-linkedom.ts      linkedom DOM for Readability; HTML→text
+src/summarize.ts         prompts and retry
+src/cache.ts             cached-story types, prune and size cap
+src/refresh.ts           refresh pipeline (bounded concurrency, fallback-retry pass)
+src/routes.ts            request routing
+src/feed.ts              RSS 2.0 rendering
+src/page.ts              HTML landing page (+ OG/Twitter cards, RSS autodiscovery, canonical)
+src/html.ts              shared rendering helpers (escaping, domain, stats)
+scripts/dev.ts           offline preview server (`bun run dev`)
+public/                  favicons + og.png social card (orange "AI" mark), served as static assets
+fixtures/                sample cache and article pages for the preview and tests
+tests/                   bun test; dom-jsdom.ts is the reference DOM for the extraction tests
+wrangler.jsonc           Worker config: bindings, cron, vars, custom domain
 ```
 
 ## Deployment
 
-Runs as a `systemd` service (`hn-summaries.service`) on an exe.dev VM, listening on `:8000`, published through the exe.dev HTTPS proxy with a `CNAME` for `hn.rlew.io` (TLS auto-issued). The hourly refresh runs in-process — no external cron.
+A push to `main` deploys: CI (`.github/workflows/ci.yml`) runs the type-check, the tests and a dry-run build, then `wrangler deploy` with the Cloudflare secrets from the `production` environment. `hn.rlew.io` is a Workers Custom Domain.
 
-```bash
-sudo cp hn-summaries.service /etc/systemd/system/
-sudo systemctl enable --now hn-summaries
-journalctl -u hn-summaries -f
-```
-
-`ExecStart` in the unit is an absolute bun path, currently the side-by-side install `/home/exedev/.bun-1.4.2/bin/bun`. The default `/home/exedev/.bun/bin/bun` is still 1.3.14 and is kept as the rollback: point `ExecStart` back at it, `daemon-reload`, restart — no download. Folding 1.4.2 into `~/.bun` so the unit can use the generic path again is a later step; until then, check the unit's path before copying it over an installed one, or you may downgrade the running service.
+To roll back, run `bunx wrangler rollback` or revert the PR. The cache in KV is separate from the code, so a rollback keeps every summary.
 
 ---
 

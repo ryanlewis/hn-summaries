@@ -5,8 +5,8 @@ import { CACHE_VERSION } from "../config.js";
 import type { RefreshState } from "../refresh.js";
 import type { BrowserBudget } from "./browser.js";
 
-// KV keys. "cache" holds the same document as the VM's data/cache.json, so seeding at
-// cutover is a straight copy; "status" holds the last cycle's telemetry for /status.
+// KV keys. "cache" holds every cached story in one document; "status" holds the last
+// cycle's telemetry for /status.
 export const CACHE_KEY = "cache";
 export const STATUS_KEY = "status";
 
@@ -17,7 +17,7 @@ export interface StoredStatus {
 
 export async function loadCacheFile(kv: KVNamespace): Promise<CacheFile> {
   const c = await kv.get<CacheFile>(CACHE_KEY, "json");
-  // A version mismatch reads as empty, as cache.ts does on the VM.
+  // A version mismatch reads as empty: bump CACHE_VERSION to drop the stored cache.
   if (c && c.version === CACHE_VERSION && c.stories) return c;
   return { version: CACHE_VERSION, updatedAt: 0, stories: {} };
 }

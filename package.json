@@ -3,12 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Hacker News 'best' stories as an AI-summarized RSS feed (exe.dev LLM gateway)",
+  "description": "Hacker News 'best' stories as an AI-summarized RSS feed (Cloudflare Worker)",
   "scripts": {
-    "start": "bun index.ts",
-    "dev": "CACHE_PATH=fixtures/cache.sample.json REFRESH_DISABLED=1 bun index.ts",
+    "dev": "bun scripts/dev.ts",
     "typecheck": "tsc --noEmit && bun run worker:types && tsc --noEmit -p src/worker",
-    "install-browser": "bunx playwright install chromium",
     "worker:types": "wrangler types",
     "worker:dev": "wrangler dev",
     "test": "bun test"
@@ -16,7 +14,6 @@
   "dependencies": {
     "@mozilla/readability": "0.6.0",
     "feed": "6.0.0",
-    "jsdom": "31.0.1",
     "linkedom": "0.18.15",
     "ls": "1.0.0",
     "p-limit": "7.3.3"
@@ -24,6 +21,7 @@
   "devDependencies": {
     "@types/jsdom": "30.0.0",
     "@types/node": "26.6.12",
+    "jsdom": "31.0.1",
     "typescript": "7.0.2",
     "wrangler": "4.173.1"
   }

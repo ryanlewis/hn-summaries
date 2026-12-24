@@ -26,10 +26,8 @@ import { fetchBestIds, fetchComment, fetchStory, type HNStory } from "./hn.js";
 import type { SummarizeInput } from "./summarize.js";
 
 /**
- * The runtime-specific pieces of a refresh cycle. The Bun service (index.ts) wires in
- * the JSON file cache, jsdom, Bun.WebView and the exe.dev proxies; the Worker
- * (src/worker/index.ts) wires in KV, linkedom, Browser Rendering and AI Gateway.
- * Everything else about a cycle (the points gate, caps, retry pass, bounds) is shared.
+ * The pieces of a refresh cycle that touch the platform. The Worker (src/worker/index.ts)
+ * wires in KV, linkedom, Browser Rendering and AI Gateway; the tests wire in stubs.
  */
 export interface RefreshDeps {
   loadCache(): Promise<CacheFile>;
@@ -229,10 +227,8 @@ export async function runRefresh(deps: RefreshDeps): Promise<void> {
   refreshState.running = true;
   const started = Date.now();
   try {
-    // Work on a private clone of the in-memory cache. The HTTP server reads the live
-    // singleton on every request, so mutating it in place would let /feed and / observe a
-    // half-updated cycle (some ranks bumped, others not; prunes/new entries appearing one
-    // at a time). saveCache() swaps this clone in as the new singleton atomically at the end.
+    // Work on a private clone, so a cycle that fails part-way never leaves half its
+    // changes in whatever loadCache() returned. saveCache() stores the result at the end.
     const cache = structuredClone(await deps.loadCache());
     const bestIds = await fetchBestIds();
     if (bestIds.length === 0) {

@@ -1,5 +1,5 @@
 // Feed compatibility: GUIDs, query params and warm-up, rendered through the routes
-// both runtimes share, over the committed sample cache.
+// the Worker serves, over the committed sample cache.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
@@ -108,11 +108,9 @@ describe("/feed with awkward story text", () => {
 });
 
 describe("other routes", () => {
-  test("/status omits process-only fields when not given", () => {
+  test("/status counts the cached stories", () => {
     const body = JSON.parse(get("/status").body);
     expect(body.cache.total).toBe(stories.length);
-    expect("uptimeSeconds" in body).toBe(false);
-    expect("refreshRunning" in body).toBe(false);
   });
 
   test("landing page names the model and carries the head HTML", () => {
