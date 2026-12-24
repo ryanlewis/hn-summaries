@@ -341,24 +341,22 @@ async function summarizeNew(
 
 /** The cached fallbacks to retry this cycle, in the order to start them. */
 function selectFallbacks(cache: CacheFile): CachedStory[] {
-  return (
-    Object.values(cache.stories)
-      .filter(
-        (s) =>
-          s.onList !== false &&
-          s.isFallback &&
-          s.url &&
-          (s.fallbackAttempts ?? 0) < MAX_FALLBACK_RETRIES,
-      )
-      // Least-tried first (fair first attempt for all), then by rank so the most
-      // visible top-of-feed fallbacks are recovered soonest.
-      .sort(
-        (a, b) =>
-          (a.fallbackAttempts ?? 0) - (b.fallbackAttempts ?? 0) ||
-          a.rank - b.rank,
-      )
-      .slice(0, MAX_FALLBACK_RETRIES_PER_CYCLE)
-  );
+  return Object.values(cache.stories)
+    .filter(
+      (s) =>
+        s.onList !== false &&
+        s.isFallback &&
+        s.url &&
+        (s.fallbackAttempts ?? 0) < MAX_FALLBACK_RETRIES,
+    )
+    // Least-tried first (fair first attempt for all), then by rank so the most
+    // visible top-of-feed fallbacks are recovered soonest.
+    .sort(
+      (a, b) =>
+        (a.fallbackAttempts ?? 0) - (b.fallbackAttempts ?? 0) ||
+        a.rank - b.rank,
+    )
+    .slice(0, MAX_FALLBACK_RETRIES_PER_CYCLE);
 }
 
 /**
