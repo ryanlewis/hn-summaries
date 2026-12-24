@@ -1,5 +1,5 @@
-// Summarization through Cloudflare AI Gateway, over the AI binding. Same prompts as the
-// VM (summarize.ts); only the transport differs. The provider seam is GATEWAY_PROVIDER:
+// Summarization through Cloudflare AI Gateway, over the AI binding. The prompts
+// and retry are in ../summarize.ts. The provider seam is GATEWAY_PROVIDER:
 // Workers AI models run as-is, third-party models are addressed "{provider}/{model}" and
 // use the key stored in the gateway (BYOK). The binding is pre-authenticated, so no
 // token or key is sent from here.
@@ -66,7 +66,7 @@ export function gatewaySummarizer(
         { role: "user", content: buildUserMessage(input) },
       ];
       // Workers AI needs an explicit cap (some models default to a few hundred tokens).
-      // Third-party models keep their provider default, as on the VM's Responses path.
+      // Third-party models keep their provider default.
       const inputs =
         provider === "workers-ai"
           ? { messages, max_tokens: WORKERS_AI_MAX_TOKENS }

@@ -1,8 +1,8 @@
 // Extraction over the committed fixtures: the Worker's linkedom DOM must give the same
-// text as the VM's jsdom, and the fetch tier's guards must route to the right outcome.
+// text as jsdom, and the fetch tier's guards must route to the right outcome.
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import * as jsdom from "../src/dom-jsdom.js";
+import * as jsdom from "./dom-jsdom.js";
 import * as linkedom from "../src/dom-linkedom.js";
 import { extractArticleTextTiered, type ExtractionResult } from "../src/extract.js";
 

@@ -1,6 +1,6 @@
 // Article fetching + readable-text extraction. Runtime-neutral: the DOM used for
-// Readability is supplied by the caller (`parse`), so the Bun service plugs in jsdom
-// (dom-jsdom.ts) and the Worker plugs in linkedom (dom-linkedom.ts). All DOM values are
+// Readability is supplied by the caller (`parse`): the Worker plugs in linkedom
+// (dom-linkedom.ts), and the tests also run jsdom as a reference. All DOM values are
 // cast to `any` so the project type-checks without pulling the "DOM" lib (which would
 // collide with Node's global fetch/Response types).
 import { Readability } from "@mozilla/readability";
@@ -146,7 +146,7 @@ export function readableText(document: unknown): ExtractionResult {
 /**
  * Tiered extraction: try the plain fetch+Readability path first; if it fails with a
  * reason a real browser can plausibly recover (see BROWSER_RECOVERABLE_REASONS), render
- * the page with `render` (Bun.WebView on the VM, Browser Rendering on the Worker).
+ * the page with `render` (Browser Rendering on the Worker).
  * Returns the fetch result unchanged when there is no `render` (tier disabled), the
  * reason isn't recoverable, or the render also fails.
  */

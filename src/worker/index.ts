@@ -1,6 +1,6 @@
 // Cloudflare Worker entry: serves the feed from KV and refreshes it on an hourly cron.
-// The refresh pipeline, routes and renderers are the same modules the Bun service uses;
-// this file only wires in the Worker's storage, DOM, browser tier and model gateway.
+// The refresh pipeline, routes and renderers don't know about Workers; this file wires in
+// the storage, DOM, browser tier and model gateway.
 import { getStories } from "../cache.js";
 import {
   BROWSER_DAILY_BUDGET_MS,
