@@ -60,10 +60,13 @@ ${i.commentsText || "(no comments yet)"}
 In 3-5 sentences, explain what this story is about based on the title and discussion, then 1-2 sentences on how the Hacker News community is reacting. Begin your response with "Article unavailable — ". Keep the whole thing under 120 words.`;
 }
 
-export async function callWithRetry(fn: () => Promise<string>): Promise<string> {
+export async function callWithRetry(
+  fn: () => Promise<string>,
+  baseDelayMs: number = RETRY_BASE_DELAY_MS,
+): Promise<string> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < RETRY_ATTEMPTS; attempt++) {
-    if (attempt > 0) await sleep(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1));
+    if (attempt > 0) await sleep(baseDelayMs * 2 ** (attempt - 1));
     try {
       return await fn();
     } catch (e) {

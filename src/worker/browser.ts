@@ -5,12 +5,15 @@
 // keeps usage inside the plan's included browser hours.
 import pLimit from "p-limit";
 import {
+  BROWSER_ACTION_TIMEOUT_MS,
+  BROWSER_CALL_TIMEOUT_MS,
   BROWSER_CONCURRENCY,
   BROWSER_DAILY_BUDGET_MS,
   BROWSER_TIMEOUT_MS,
 } from "../config.js";
 import { htmlToArticleText } from "../dom-linkedom.js";
 import type { ExtractionResult, RenderArticle } from "../extract.js";
+import { TimeoutError, withTimeout } from "./timeout.js";
 
 /** Browser time used on one UTC day. Persisted with the refresh telemetry in KV. */
 export interface BrowserBudget {
@@ -24,14 +27,36 @@ export interface ContentRenderer {
 }
 
 const FAILED: ExtractionResult = { ok: false, reason: "error" };
+const SKIPPED: ExtractionResult = { ok: false, reason: "error", renderSkipped: true };
+
+/**
+ * Read a body, cancelling it when `signal` aborts. json() can't be interrupted, and in
+ * workerd pipeThrough()'s signal leaves the connection of a stalled body open.
+ */
+async function readText(body: ReadableStream, signal: AbortSignal): Promise<string> {
+  const reader = body.getReader();
+  signal.addEventListener("abort", () => void reader.cancel().catch(() => {}));
+  const decoder = new TextDecoder();
+  let text = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    text += decoder.decode(value, { stream: true });
+  }
+}
 
 export function browserRenderer(
   browser: ContentRenderer,
   budget: BrowserBudget,
   budgetMs: number = BROWSER_DAILY_BUDGET_MS,
   now: () => number = Date.now,
+  callTimeoutMs: number = BROWSER_CALL_TIMEOUT_MS,
 ): RenderArticle {
   const limit = pLimit(BROWSER_CONCURRENCY);
+  // quickAction() takes no signal, so a call that times out is abandoned, not cancelled,
+  // and may hold a connection the rest of the run needs. After the first one, the tier is
+  // off until the next run (a new renderer).
+  let timedOut = false;
   return (url) =>
     limit(async () => {
       const today = new Date(now()).toISOString().slice(0, 10);
@@ -39,36 +64,43 @@ export function browserRenderer(
         budget.day = today;
         budget.msUsed = 0;
       }
-      if (budget.msUsed >= budgetMs) return FAILED;
+      if (timedOut || budget.msUsed >= budgetMs) return SKIPPED;
 
-      let res: Response;
+      // What the call cost, once a response says so (every response below 500 does).
+      let used: number | undefined;
       try {
-        res = await browser.quickAction("content", {
-          url,
-          gotoOptions: { waitUntil: "networkidle2", timeout: BROWSER_TIMEOUT_MS },
-          // Text is all Readability needs; skipping the rest saves browser time.
-          rejectResourceTypes: ["image", "media", "font", "stylesheet"],
+        const body = await withTimeout("browser render", callTimeoutMs, async (signal) => {
+          const res = await browser.quickAction("content", {
+            url,
+            gotoOptions: { waitUntil: "networkidle2", timeout: BROWSER_TIMEOUT_MS },
+            actionTimeout: BROWSER_ACTION_TIMEOUT_MS,
+            // Text is all Readability needs; skipping the rest saves browser time.
+            rejectResourceTypes: ["image", "media", "font", "stylesheet"],
+          });
+          const header = res.headers.get("x-browser-ms-used");
+          const ms = header === null ? NaN : Number(header); // Number(null) would be 0
+          if (Number.isFinite(ms) && ms >= 0) used = ms;
+          if (!res.ok || !res.body || signal.aborted) {
+            await res.body?.cancel();
+            return null;
+          }
+          return JSON.parse(await readText(res.body, signal)) as {
+            success?: boolean;
+            result?: unknown;
+          };
         });
-      } catch {
-        budget.msUsed += BROWSER_TIMEOUT_MS; // unknown usage: assume the worst
-        return FAILED;
-      }
-      // Set on every response below 500. Without it, count the timeout so a run of
-      // failures can't spend past the budget unseen.
-      const header = res.headers.get("x-browser-ms-used");
-      const used = header === null ? NaN : Number(header); // Number(null) would be 0
-      budget.msUsed += Number.isFinite(used) && used >= 0 ? used : BROWSER_TIMEOUT_MS;
-
-      if (!res.ok) {
-        await res.body?.cancel();
-        return FAILED;
-      }
-      try {
-        const body = (await res.json()) as { success?: boolean; result?: unknown };
-        if (!body.success || typeof body.result !== "string") return FAILED;
+        if (!body?.success || typeof body.result !== "string") return FAILED;
         return htmlToArticleText(body.result, url);
-      } catch {
+      } catch (e) {
+        if (e instanceof TimeoutError) {
+          timedOut = true;
+          used ??= callTimeoutMs;
+        }
         return FAILED;
+      } finally {
+        // Unknown usage: assume the page-load timeout, so a run of failures can't spend
+        // past the budget unseen.
+        budget.msUsed += used ?? BROWSER_TIMEOUT_MS;
       }
     });
 }
