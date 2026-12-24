@@ -363,7 +363,8 @@ describe("summarizing a new story", () => {
     expect(m.inputs[0]!.articleText).toBeFalsy();
     expect(m.inputs[0]!.fallbackReason).toBe("self-post without text");
     expect(stories["1"]).toMatchObject({ isFallback: true, fallbackReason: "self-post without text" });
-    expect(stories["1"]!.fallbackAttempts).toBeUndefined();
+    await runRefresh(m.deps);
+    expect(m.saved.stories["1"]!.fallbackAttempts).toBeUndefined();
     expect(m.extracted).toEqual([]);
   });
 
