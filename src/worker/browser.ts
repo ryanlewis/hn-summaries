@@ -12,7 +12,7 @@ import {
 } from "../config.js";
 import { htmlToArticleText } from "../dom-linkedom.js";
 import type { ExtractionResult, RenderArticle } from "../extract.js";
-import { withTimeout } from "./timeout.js";
+import { TimeoutError, withTimeout } from "./timeout.js";
 
 /** Browser time used on one UTC day. Persisted with the refresh telemetry in KV. */
 export interface BrowserBudget {
@@ -35,6 +35,10 @@ export function browserRenderer(
   callTimeoutMs: number = BROWSER_CALL_TIMEOUT_MS,
 ): RenderArticle {
   const limit = pLimit(BROWSER_CONCURRENCY);
+  // quickAction() takes no signal, so a call that times out is abandoned, not cancelled,
+  // and may hold a connection the rest of the run needs. After the first one, the tier is
+  // off until the next run (a new renderer).
+  let timedOut = false;
   return (url) =>
     limit(async () => {
       const today = new Date(now()).toISOString().slice(0, 10);
@@ -42,15 +46,12 @@ export function browserRenderer(
         budget.day = today;
         budget.msUsed = 0;
       }
-      if (budget.msUsed >= budgetMs) return FAILED;
+      if (timedOut || budget.msUsed >= budgetMs) return FAILED;
 
-      // What the call cost, once a response says so. Until then, or without the header (set
-      // on every response below 500), assume the page-load timeout, so a run of failures
-      // can't spend past the budget unseen.
-      let used = BROWSER_TIMEOUT_MS;
+      // What the call cost, once a response says so (every response below 500 does).
+      let used: number | undefined;
       try {
-        // quickAction() takes no signal, so a timeout only stops the waiting.
-        const body = await withTimeout("browser render", callTimeoutMs, async () => {
+        const body = await withTimeout("browser render", callTimeoutMs, async (signal) => {
           const res = await browser.quickAction("content", {
             url,
             gotoOptions: { waitUntil: "networkidle2", timeout: BROWSER_TIMEOUT_MS },
@@ -60,18 +61,26 @@ export function browserRenderer(
           const header = res.headers.get("x-browser-ms-used");
           const ms = header === null ? NaN : Number(header); // Number(null) would be 0
           if (Number.isFinite(ms) && ms >= 0) used = ms;
-          if (!res.ok) {
+          if (!res.ok || !res.body) {
             await res.body?.cancel();
             return null;
           }
-          return (await res.json()) as { success?: boolean; result?: unknown };
+          // Piped so that a timeout cancels the body; json() alone can't be interrupted.
+          const text = res.body.pipeThrough(new TransformStream(), { signal });
+          return (await new Response(text).json()) as { success?: boolean; result?: unknown };
         });
         if (!body?.success || typeof body.result !== "string") return FAILED;
         return htmlToArticleText(body.result, url);
-      } catch {
+      } catch (e) {
+        if (e instanceof TimeoutError) {
+          timedOut = true;
+          used ??= callTimeoutMs;
+        }
         return FAILED;
       } finally {
-        budget.msUsed += used;
+        // Unknown usage: assume the page-load timeout, so a run of failures can't spend
+        // past the budget unseen.
+        budget.msUsed += used ?? BROWSER_TIMEOUT_MS;
       }
     });
 }

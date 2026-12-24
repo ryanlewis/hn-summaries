@@ -142,18 +142,44 @@ describe("browser renderer budget", () => {
     expect(budget.msUsed).toBe(900);
   });
 
-  test("a hung render fails and is charged the timeout", async () => {
+  test("a hung render is charged the call timeout and turns the tier off for the run", async () => {
+    let calls = 0;
     const budget: BrowserBudget = { day: "", msUsed: 0 };
-    const render = browserRenderer({ quickAction: hang }, budget, 60_000, Date.now, 5);
-    expect(await render("https://a.test")).toEqual({ ok: false, reason: "error" });
-    expect(budget.msUsed).toBe(BROWSER_TIMEOUT_MS);
+    const render = browserRenderer(
+      { quickAction: () => (calls++, hang()) },
+      budget,
+      60_000,
+      Date.now,
+      5,
+    );
+    // Two run at once (BROWSER_CONCURRENCY); the third was queued behind them.
+    const results = await Promise.all(["a", "b", "c"].map((h) => render(`https://${h}.test`)));
+    expect(results).toEqual(Array(3).fill({ ok: false, reason: "error" }));
+    expect(await render("https://d.test")).toEqual({ ok: false, reason: "error" });
+    expect(calls).toBe(2);
+    expect(budget.msUsed).toBe(2 * 5);
   });
 
-  test("a body that never ends fails and is charged what the header says", async () => {
+  test("a body that never ends is cancelled, and charged what the header says", async () => {
+    let cancelled = false;
+    let calls = 0;
     const budget: BrowserBudget = { day: "", msUsed: 0 };
-    const stalled = new Response(new ReadableStream(), { headers: { "x-browser-ms-used": "900" } });
-    const render = browserRenderer({ quickAction: async () => stalled }, budget, 60_000, Date.now, 5);
+    const stalled = new ReadableStream({ cancel: () => void (cancelled = true) });
+    const render = browserRenderer(
+      {
+        quickAction: async () => (
+          calls++, new Response(stalled, { headers: { "x-browser-ms-used": "900" } })
+        ),
+      },
+      budget,
+      60_000,
+      Date.now,
+      5,
+    );
     expect(await render("https://a.test")).toEqual({ ok: false, reason: "error" });
+    expect(await render("https://b.test")).toEqual({ ok: false, reason: "error" });
+    expect(calls).toBe(1);
+    expect(cancelled).toBe(true);
     expect(budget.msUsed).toBe(900);
   });
 });
@@ -262,5 +288,24 @@ describe("refresh pipeline with Worker-style deps", () => {
     await runRefresh(m.deps);
     expect(m.saved.stories["1"]!.isFallback).toBe(false);
     expect(refreshState.lastRecoveredCount).toBe(1);
+  });
+});
+
+describe("config from Worker variables", () => {
+  // config.ts reads process.env once, on import, so each case needs its own process.
+  test.each([
+    ["20s", "two", [20_000, 50_000, 2]],
+    ["0", "0", [20_000, 50_000, 2]],
+    ["", "", [20_000, 50_000, 2]],
+    ["10000", "1", [10_000, 40_000, 1]],
+  ])("BROWSER_TIMEOUT_MS=%p BROWSER_CONCURRENCY=%p", (timeout, concurrency, expected) => {
+    const code =
+      'import * as c from "./src/config.ts";' +
+      "console.log(JSON.stringify([c.BROWSER_TIMEOUT_MS, c.BROWSER_CALL_TIMEOUT_MS, c.BROWSER_CONCURRENCY]))";
+    const run = Bun.spawnSync([process.execPath, "-e", code], {
+      cwd: `${import.meta.dir}/..`,
+      env: { ...process.env, BROWSER_TIMEOUT_MS: timeout, BROWSER_CONCURRENCY: concurrency },
+    });
+    expect(JSON.parse(run.stdout.toString())).toEqual(expected);
   });
 });

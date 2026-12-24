@@ -1,5 +1,7 @@
+export class TimeoutError extends Error {}
+
 /**
- * Run `fn`, rejecting once `ms` has passed. The signal cancels calls that accept one; the
+ * Run `fn`, rejecting with a TimeoutError once `ms` has passed. The signal cancels calls that accept one; the
  * race also frees the caller from calls that don't, which carry on unobserved.
  */
 export async function withTimeout<T>(
@@ -11,7 +13,7 @@ export async function withTimeout<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const err = new Error(`${what} timed out after ${ms} ms`);
+      const err = new TimeoutError(`${what} timed out after ${ms} ms`);
       reject(err);
       controller.abort(err);
     }, ms);

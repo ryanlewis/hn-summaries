@@ -12,10 +12,11 @@ export const HN_COMMENTS_URL = (id: number) =>
  *
  * Most numeric config here is a plain `Number(process.env.X ?? default)`, which turns a
  * typo into NaN and lets it propagate. That's tolerable where NaN fails loudly, but the
- * two knobs below fail badly: a NaN concurrency makes pLimit() throw on every cycle, and
+ * ones read through this fail badly: a NaN concurrency makes pLimit() throw on every cycle,
  * a NaN points threshold compares false against every score, silently summarizing nothing
- * and looking exactly like "HN was quiet today". Both are one typo away in a Worker variable.
- * Only the new knobs use this — retrofitting the rest is a separate change.
+ * and looking exactly like "HN was quiet today", and a NaN browser timeout fires at once
+ * and makes the daily browser budget NaN, which never runs out. All are one typo away in a
+ * Worker variable.
  */
 function intEnv(raw: string | undefined, fallback: number, min: number): number {
   // Empty/whitespace-only counts as unset: `Number("")` is 0, so an empty
@@ -72,8 +73,8 @@ export const USER_AGENT =
 // the rendered DOM. This is far heavier than fetch, so it's budgeted
 // (BROWSER_DAILY_BUDGET_MS), throttled separately, and only invoked on the recoverable
 // reasons below — never the default path.
-export const BROWSER_CONCURRENCY = Number(process.env.BROWSER_CONCURRENCY ?? 2);
-export const BROWSER_TIMEOUT_MS = Number(process.env.BROWSER_TIMEOUT_MS ?? 20_000);
+export const BROWSER_CONCURRENCY = intEnv(process.env.BROWSER_CONCURRENCY, 2, 1);
+export const BROWSER_TIMEOUT_MS = intEnv(process.env.BROWSER_TIMEOUT_MS, 20_000, 1);
 // Fetch-path failures a browser render can plausibly recover. non-html / too-large are
 // excluded — a renderer won't turn a PDF or an oversized file into an article.
 export const BROWSER_RECOVERABLE_REASONS = ["error", "empty", "timeout"] as const;
@@ -169,11 +170,14 @@ export const GATEWAY_MODEL =
 export const WORKERS_AI_MAX_TOKENS = 2048;
 // A cron invocation is killed after 15 minutes of wall clock, losing the whole cycle.
 // Stop starting new stories this long into a run, leaving 7 minutes for in-flight ones
-// to finish and the cache to be saved. The slowest story, with every call timing out,
-// takes 6 min 24 s: HN item 10 s, comments 8 s, article HEAD and GET 15 s each, three
-// turns of the browser tier at 50 s (CONCURRENCY_LIMIT stories, BROWSER_CONCURRENCY at a
-// time), three model attempts at 60 s, and 6 s of backoff. Re-do the sum, which
-// tests/worker.test.ts checks, before raising any of these.
+// to finish and the cache to be saved. On the default settings the slowest story, with
+// every call taking its full limit, takes 6 min 24 s: HN item 10 s, comments 8 s, article
+// HEAD and GET 15 s each, three turns of the browser tier at 50 s (CONCURRENCY_LIMIT
+// stories, BROWSER_CONCURRENCY at a time), three model attempts at 60 s, and 6 s of
+// backoff. Raising any timeout, CONCURRENCY_LIMIT or the retry settings lengthens it, and
+// so does lowering BROWSER_CONCURRENCY. tests/worker.test.ts checks the defaults only:
+// BROWSER_TIMEOUT_MS and BROWSER_CONCURRENCY can also be set as Worker variables, so
+// re-do the sum before setting those.
 export const WORKER_RUN_BUDGET_MS = 8 * 60 * 1000;
 // Per model attempt. The default model takes 2-6 s; the slowest one compared took 29 s.
 export const MODEL_TIMEOUT_MS = 60_000;
