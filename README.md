@@ -92,6 +92,7 @@ src/worker/index.ts      Worker entry: serve requests from KV, refresh on the ho
 src/worker/store.ts      KV layout: the cache document and the refresh telemetry
 src/worker/browser.ts    Browser Rendering extraction tier + daily time budget
 src/worker/summarize.ts  model call through AI Gateway
+src/worker/timeout.ts    time limit for the model and browser calls
 src/config.ts            all checked-in tunables
 src/hn.ts                Hacker News Firebase API client
 src/extract.ts           article fetch (content-type/size guards) + Readability

@@ -179,9 +179,10 @@ async function processStory(
 }
 
 /**
- * Re-extract an existing on-list fallback story in place. Always bumps the attempt
- * counter; only pays for a re-summarize when extraction now succeeds. Returns true if
- * the story was recovered (flipped out of fallback). Mutates `story` directly.
+ * Re-extract an existing on-list fallback story in place. Bumps the attempt counter,
+ * unless the browser tier was needed but skipped; only pays for a re-summarize when
+ * extraction now succeeds. Returns true if the story was recovered (flipped out of
+ * fallback). Mutates `story` directly.
  */
 async function retryFallback(
   deps: RefreshDeps,
@@ -193,6 +194,8 @@ async function retryFallback(
   const extracted = await deps.extractArticle(story.url);
   if (!extracted.ok) {
     story.fallbackReason = extracted.reason; // record the latest reason
+    // The browser tier wasn't tried, so this attempt says nothing about the story.
+    if (extracted.renderSkipped) story.fallbackAttempts--;
     return false;
   }
 
