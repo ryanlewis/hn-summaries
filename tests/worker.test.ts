@@ -1,7 +1,6 @@
 // The Worker's own pieces: the gateway provider seam, the Browser Rendering budget, and
 // the shared refresh pipeline driven through injected deps (as the cron does).
 import { afterEach, describe, expect, test } from "bun:test";
-import type { CacheFile } from "../src/cache.js";
 import {
   ARTICLE_FETCH_TIMEOUT_MS,
   BROWSER_CALL_TIMEOUT_MS,
@@ -14,11 +13,16 @@ import {
   RETRY_BASE_DELAY_MS,
   WORKER_RUN_BUDGET_MS,
 } from "../src/config.js";
-import { htmlToArticleText, htmlToText } from "../src/dom-linkedom.js";
+import { htmlToArticleText } from "../src/dom-linkedom.js";
 import { extractArticleTextTiered } from "../src/extract.js";
-import { refreshState, runRefresh, type RefreshDeps } from "../src/refresh.js";
+import { refreshState, runRefresh } from "../src/refresh.js";
+||||||| parent of c004350 (test: pin the refresh pipeline, the cache bounds and the HN client)
+import { BROWSER_TIMEOUT_MS, MIN_POINTS_TO_SUMMARIZE } from "../src/config.js";
+import { htmlToText } from "../src/dom-linkedom.js";
+import { refreshState, runRefresh } from "../src/refresh.js";
 import { browserRenderer, type BrowserBudget } from "../src/worker/browser.js";
 import { gatewayModelId, gatewaySummarizer, responseText } from "../src/worker/summarize.js";
+import { memoryDeps, stubHN } from "./refresh-helpers.js";
 
 const hang = () => new Promise<never>(() => {});
 const input = { title: "T", url: "https://x.test", articleText: "body", commentsText: "" };
@@ -253,46 +257,23 @@ describe("refresh pipeline with Worker-style deps", () => {
     4: null,
     11: { id: 11, type: "comment", text: "nice &amp; tidy" },
   };
-  function stubHN() {
-    globalThis.fetch = (async (url: string | URL) => {
-      const u = String(url);
-      if (u.endsWith("/beststories.json")) return Response.json([1, 2, 3, 4]);
-      const id = Number(u.match(/item\/(\d+)\.json/)?.[1]);
-      return Response.json(items[id] ?? null);
-    }) as typeof fetch;
-  }
-
-  function memoryDeps(over: Partial<RefreshDeps> = {}) {
-    let saved: CacheFile = { version: 1, updatedAt: 0, stories: {} };
-    const prompts: string[] = [];
-    const deps: RefreshDeps = {
-      loadCache: async () => saved,
-      saveCache: async (c) => {
-        saved = c;
-      },
-      extractArticle: async () => ({ ok: true, text: "article" }),
-      htmlToText,
-      summarize: async (i) => (prompts.push(i.commentsText), `summary of ${i.title}`),
-      ...over,
-    };
-    return { deps, prompts, get saved() { return saved; } };
-  }
+  const best = [1, 2, 3, 4];
 
   test("gates by points, summarizes, saves", async () => {
-    stubHN();
+    stubHN(best, items);
     const m = memoryDeps();
     await runRefresh(m.deps);
     expect(Object.keys(m.saved.stories).sort()).toEqual(["1", "2"]);
     expect(m.saved.stories["1"]!.summary).toBe("summary of One");
     expect(m.saved.stories["2"]!.isFallback).toBe(false); // self-post text counts as the article
-    expect(m.prompts).toContain("- nice & tidy");
+    expect(m.inputs.map((i) => i.commentsText)).toContain("- nice & tidy");
     expect(refreshState.lastGatedByPoints).toBe(1);
     expect(refreshState.lastGatedNoMetadata).toBe(1);
     expect(refreshState.lastError).toBeNull();
   });
 
   test("past the deadline nothing new starts, and the cache is still saved", async () => {
-    stubHN();
+    stubHN(best, items);
     const m = memoryDeps({ deadlineAt: Date.now() - 1 });
     await runRefresh(m.deps);
     expect(m.saved.stories).toEqual({});
@@ -301,7 +282,7 @@ describe("refresh pipeline with Worker-style deps", () => {
   });
 
   test("a story whose model calls all hang is left for the next cycle, and the rest are saved", async () => {
-    stubHN();
+    stubHN(best, items);
     const summarize = gatewaySummarizer(
       {
         run: (_model, inputs) =>
@@ -333,7 +314,7 @@ describe("refresh pipeline with Worker-style deps", () => {
       ["not something a browser can fix", renderer(failed, 0), 200, 1],
       ["no browser tier", undefined, 503, 1],
     ])("%s", async (_name, render, status, attempts) => {
-      stubHN();
+      stubHN(best, items);
       const hn = globalThis.fetch;
       globalThis.fetch = (async (url: string | URL) =>
         String(url).startsWith("https://one.test")
@@ -361,7 +342,7 @@ describe("refresh pipeline with Worker-style deps", () => {
   });
 
   test("a fallback is retried and recovered on the next cycle", async () => {
-    stubHN();
+    stubHN(best, items);
     let extractOk = false;
     const m = memoryDeps({
       extractArticle: async () =>
