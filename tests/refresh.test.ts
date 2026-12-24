@@ -27,7 +27,6 @@ beforeEach(() => {
   setSystemTime(new Date(NOW)); // frozen: the clock moves only when a test moves it
   // Not what a fresh isolate starts with, so a counter the cycle forgets to write shows up.
   Object.assign(refreshState, {
-    ...initialState,
     running: false,
     lastRefreshAt: OLD,
     lastDurationMs: -1,
@@ -85,17 +84,14 @@ async function cycle(
 describe("cycle guards", () => {
   test("a call while a cycle is running does nothing", async () => {
     stubHN([1], byId(item(1)));
-    let loads = 0;
     const m = memoryDeps();
-    const { loadCache } = m.deps;
-    m.deps.loadCache = () => (loads++, loadCache());
     const first = runRefresh(m.deps);
     expect(refreshState.running).toBe(true);
     await runRefresh(m.deps);
     expect(refreshState.running).toBe(true); // still the first cycle's
     await first;
     expect(refreshState.running).toBe(false);
-    expect(loads).toBe(1);
+    expect(m.saves).toBe(1);
     expect(refreshState.totalRefreshes).toBe(8);
   });
 
@@ -315,9 +311,9 @@ describe("choosing new stories", () => {
       range(1, MAX_FALLBACK_RETRIES_PER_CYCLE).map((id) => fallback(id)),
       {
         extractArticle: (url) =>
-          (isRetry(url) ? retry : fresh).hold(
-            isRetry(url) ? { ok: false, reason: "error" } : { ok: true, text: "a" },
-          ),
+          isRetry(url)
+            ? retry.hold({ ok: false, reason: "error" })
+            : fresh.hold({ ok: true, text: "a" }),
       },
       Object.fromEntries(ids.map((id) => [id, () => sweep.hold(item(id))])),
     );
@@ -422,16 +418,16 @@ describe("retrying fallbacks", () => {
   test("least tried first, then by rank, up to the per-cycle limit", async () => {
     // One more than fits. Ranks run against the ids, so neither ids nor cache order explains it.
     const ids = range(1, MAX_FALLBACK_RETRIES_PER_CYCLE + 1);
-    const attempts = (id: number) => (id === 1 ? 2 : id === 2 || id === 5 ? 1 : id === 4 ? 0 : undefined);
+    const attempts: Record<number, number> = { 1: 2, 2: 1, 4: 0, 5: 1 }; // the rest have no counter yet
     const { m, stories } = await cycle(
       [...ids].reverse().map((id) => item(id)),
-      ids.map((id) => fallback(id, { fallbackAttempts: attempts(id) })),
+      ids.map((id) => fallback(id, { fallbackAttempts: attempts[id] })),
       fails,
     );
-    const untried = ids.filter((id) => !attempts(id)).reverse();
+    const untried = ids.filter((id) => !attempts[id]).reverse();
     expect(m.extracted).toEqual(urls([...untried, 5, 2]));
     expect(ids.map((id) => stories[id]!.fallbackAttempts)).toEqual(
-      ids.map((id) => (id === 1 ? 2 : (attempts(id) ?? 0) + 1)),
+      ids.map((id) => (id === 1 ? 2 : (attempts[id] ?? 0) + 1)),
     );
   });
 
