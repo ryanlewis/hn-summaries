@@ -1,5 +1,5 @@
 // linkedom-backed DOM helpers for the Worker, the Workers-compatible counterpart of
-// dom-jsdom.ts (jsdom needs Node internals workerd doesn't have). Readability gives the
+// tests/dom-jsdom.ts (jsdom needs Node internals workerd doesn't have). Readability gives the
 // same text over either DOM: identical output on 23 of 23 real best-list articles when
 // this was written (docs/workers-migration.md), at a fraction of the CPU.
 import { parseHTML } from "linkedom";

@@ -1,20 +1,5 @@
-// Summarization client. Two backends (see SUMMARY_PROVIDER in config.ts):
-//   - "openai-responses": exe.dev ChatGPT/Codex proxy, streaming Responses API.
-//     Draws on the ChatGPT subscription, not the metered LLM token allowance.
-//   - "anthropic": exe.dev LLM gateway, Anthropic Messages API (claude-sonnet-4-6).
-// Both auto-authenticate the VM, so no API key is sent.
-import {
-  ANTHROPIC_VERSION,
-  LLM_ENDPOINT,
-  LLM_MAX_TOKENS,
-  LLM_MODEL,
-  LLM_TIMEOUT_MS,
-  OPENAI_ENDPOINT,
-  OPENAI_MODEL,
-  RETRY_ATTEMPTS,
-  RETRY_BASE_DELAY_MS,
-  SUMMARY_PROVIDER,
-} from "./config.js";
+// Summarization prompts and retry. The model call itself is in src/worker/summarize.ts.
+import { RETRY_ATTEMPTS, RETRY_BASE_DELAY_MS } from "./config.js";
 
 export const SYSTEM_PROMPT =
   "You are a concise technical news summarizer for an RSS feed. " +
@@ -44,15 +29,6 @@ export class LLMError extends Error {
 /** The user turn for a story: the article prompt, or the discussion-only fallback. */
 export function buildUserMessage(input: SummarizeInput): string {
   return input.articleText ? buildArticlePrompt(input) : buildFallbackPrompt(input);
-}
-
-export async function summarize(input: SummarizeInput): Promise<string> {
-  const userMessage = buildUserMessage(input);
-  const call =
-    SUMMARY_PROVIDER === "anthropic"
-      ? () => callAnthropic(userMessage)
-      : () => callOpenAIResponses(userMessage);
-  return callWithRetry(call);
 }
 
 function buildArticlePrompt(i: SummarizeInput): string {
@@ -98,113 +74,6 @@ export async function callWithRetry(fn: () => Promise<string>): Promise<string> 
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error("summarize failed");
-}
-
-/** exe.dev ChatGPT/Codex proxy — OpenAI Responses API, streamed (SSE). The backend
- *  requires stream:true + store:false, an `input` list, and rejects max_output_tokens. */
-async function callOpenAIResponses(userMessage: string): Promise<string> {
-  const res = await fetch(OPENAI_ENDPOINT, {
-    method: "POST",
-    signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      model: OPENAI_MODEL,
-      stream: true,
-      store: false,
-      instructions: SYSTEM_PROMPT,
-      input: [{ role: "user", content: userMessage }],
-    }),
-  });
-
-  if (!res.ok || !res.body) {
-    let detail = "";
-    try {
-      detail = (await res.text()).slice(0, 300);
-    } catch {
-      /* ignore */
-    }
-    throw new LLMError(`OpenAI HTTP ${res.status} ${detail}`, res.status);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  let text = "";
-  let streamErr: string | null = null;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let nl: number;
-    while ((nl = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
-      let evt: { type?: string; delta?: string };
-      try {
-        evt = JSON.parse(payload);
-      } catch {
-        continue;
-      }
-      if (evt.type === "response.output_text.delta") {
-        text += evt.delta ?? "";
-      } else if (evt.type === "response.failed" || evt.type === "error") {
-        streamErr = payload.slice(0, 200);
-      }
-    }
-  }
-
-  const out = text.trim();
-  if (!out) {
-    throw new LLMError(
-      streamErr
-        ? `OpenAI stream error: ${streamErr}`
-        : "OpenAI returned empty content",
-    );
-  }
-  return out;
-}
-
-/** exe.dev LLM gateway — Anthropic Messages API. */
-async function callAnthropic(userMessage: string): Promise<string> {
-  const res = await fetch(LLM_ENDPOINT, {
-    method: "POST",
-    signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
-    headers: {
-      "content-type": "application/json",
-      "anthropic-version": ANTHROPIC_VERSION,
-    },
-    body: JSON.stringify({
-      model: LLM_MODEL,
-      max_tokens: LLM_MAX_TOKENS,
-      system: SYSTEM_PROMPT,
-      messages: [{ role: "user", content: userMessage }],
-    }),
-  });
-
-  if (!res.ok) {
-    let detail = "";
-    try {
-      detail = (await res.text()).slice(0, 300);
-    } catch {
-      /* ignore */
-    }
-    throw new LLMError(`LLM HTTP ${res.status} ${detail}`, res.status);
-  }
-
-  const body = (await res.json()) as {
-    content?: Array<{ type: string; text?: string }>;
-  };
-  const text = body.content
-    ?.filter((b) => b.type === "text")
-    .map((b) => b.text ?? "")
-    .join("")
-    .trim();
-  if (!text) throw new LLMError("LLM returned empty content");
-  return text;
 }
 
 function sleep(ms: number): Promise<void> {

@@ -25,7 +25,7 @@ jobs:
       # postinstall scripts, so nothing here needs them.
       - run: bun install --frozen-lockfile --ignore-scripts
 
-      # Bun service, then `wrangler types` and the Worker (src/worker/tsconfig.json).
+      # The shared modules and scripts, then `wrangler types` and the Worker (src/worker/tsconfig.json).
       - name: Typecheck
         run: bun run typecheck
 

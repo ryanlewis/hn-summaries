@@ -1,5 +1,4 @@
 // Central configuration. Every tunable lives here.
-import { fileURLToPath } from "node:url";
 
 // --- Data sources ---
 export const HN_BEST_URL = "https://hacker-news.firebaseio.com/v0/beststories.json";
@@ -8,26 +7,6 @@ export const HN_ITEM_URL = (id: number) =>
 export const HN_COMMENTS_URL = (id: number) =>
   `https://news.ycombinator.com/item?id=${id}`;
 
-// --- LLM gateway (exe.dev; auto-authenticates the VM, no API key needed) ---
-// exe.dev LLM gateway. Anthropic Messages API at <base>/v1/messages; the VM is
-// auto-authenticated (the equivalent of ANTHROPIC_BASE_URL=https://llm.int.exe.xyz
-// with an implicit key), so no API key is sent.
-export const LLM_ENDPOINT =
-  process.env.LLM_ENDPOINT ?? "https://llm.int.exe.xyz/v1/messages";
-export const LLM_MODEL = process.env.LLM_MODEL ?? "claude-sonnet-4-6";
-export const ANTHROPIC_VERSION = "2023-06-01";
-export const LLM_MAX_TOKENS = 400; // output cap (Anthropic path); the summary's length, not the reading budget
-export const LLM_TIMEOUT_MS = 90_000; // reasoning models (e.g. the default OPENAI_MODEL) can take longer
-
-// Summarization backend.
-//   "openai-responses" — exe.dev ChatGPT/Codex proxy (streaming Responses API).
-//      Draws on the ChatGPT subscription instead of the metered LLM token allowance.
-//   "anthropic" — the LLM gateway (claude-sonnet-4-6), metered against the allowance.
-export const SUMMARY_PROVIDER = process.env.SUMMARY_PROVIDER ?? "openai-responses";
-export const OPENAI_ENDPOINT =
-  process.env.OPENAI_ENDPOINT ?? "https://chatgpt.int.exe.xyz/v1/responses";
-export const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-6.1-sol";
-
 /**
  * Parse an integer env var, falling back to `fallback` when unset or garbage.
  *
@@ -35,25 +14,20 @@ export const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-6.1-sol";
  * typo into NaN and lets it propagate. That's tolerable where NaN fails loudly, but the
  * two knobs below fail badly: a NaN concurrency makes pLimit() throw on every cycle, and
  * a NaN points threshold compares false against every score, silently summarizing nothing
- * and looking exactly like "HN was quiet today". Both are one typo away in a systemd unit.
+ * and looking exactly like "HN was quiet today". Both are one typo away in a Worker variable.
  * Only the new knobs use this — retrofitting the rest is a separate change.
  */
 function intEnv(raw: string | undefined, fallback: number, min: number): number {
-  // Empty/whitespace-only counts as unset: `Number("")` is 0, so a bare
-  // `Environment=MIN_POINTS_TO_SUMMARIZE=` in the unit would otherwise read as a
-  // deliberate 0 and silently switch the gate off.
+  // Empty/whitespace-only counts as unset: `Number("")` is 0, so an empty
+  // MIN_POINTS_TO_SUMMARIZE variable would otherwise read as a deliberate 0 and
+  // silently switch the gate off.
   if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n >= min ? Math.floor(n) : fallback;
 }
 
 // --- Refresh / pipeline ---
-export const REFRESH_INTERVAL_MS = 60 * 60 * 1000; // hourly
-// Local dev switch: when set, index.ts serves the existing cache and skips the boot +
-// hourly refresh entirely — no HN fetch, no extraction, no summarization. Pair with a
-// CACHE_PATH fixture to work on the render layer fully offline. See `bun run dev`.
-export const REFRESH_DISABLED =
-  (process.env.REFRESH_DISABLED ?? "false") !== "false";
+export const REFRESH_INTERVAL_MS = 60 * 60 * 1000; // hourly, matching the cron in wrangler.jsonc; feeds /status
 export const CONCURRENCY_LIMIT = 5; // parallel fetch+summarize workers
 // Hard cap on how many NEW stories are summarized per refresh cycle. Steady-state
 // churn is well under this, so it never bites normally — it's a cost backstop so a
@@ -94,22 +68,12 @@ export const USER_AGENT =
 
 // --- Browser extraction (tiered fallback) ---
 // When the plain fetch+Readability path fails with a *recoverable* reason, a real
-// browser (Bun.WebView) renders the page and we re-run Readability over the rendered
-// DOM. This is far heavier than fetch, so it's gated, throttled separately, and only
-// invoked on the recoverable reasons below — never the default path.
-//
-// On Linux, Bun.WebView drives an installed Chrome/Chromium over the DevTools Protocol.
-// It finds the binary via (in order): backend.path, $BUN_CHROME_PATH, $PATH, common
-// system locations, then the Playwright cache. Install Chromium on the host or set
-// BUN_CHROME_PATH for this tier to work.
-export const BROWSER_FALLBACK_ENABLED =
-  (process.env.BROWSER_FALLBACK_ENABLED ?? "true") !== "false";
+// browser (Cloudflare Browser Rendering) renders the page and we re-run Readability over
+// the rendered DOM. This is far heavier than fetch, so it's budgeted
+// (BROWSER_DAILY_BUDGET_MS), throttled separately, and only invoked on the recoverable
+// reasons below — never the default path.
 export const BROWSER_CONCURRENCY = Number(process.env.BROWSER_CONCURRENCY ?? 2);
 export const BROWSER_TIMEOUT_MS = Number(process.env.BROWSER_TIMEOUT_MS ?? 20_000);
-// Short settle after the load event for late-rendering SPAs before grabbing the DOM.
-export const BROWSER_SETTLE_MS = Number(process.env.BROWSER_SETTLE_MS ?? 1_200);
-export const BROWSER_VIEWPORT_WIDTH = Number(process.env.BROWSER_VIEWPORT_WIDTH ?? 1280);
-export const BROWSER_VIEWPORT_HEIGHT = Number(process.env.BROWSER_VIEWPORT_HEIGHT ?? 900);
 // Fetch-path failures a browser render can plausibly recover. non-html / too-large are
 // excluded — a renderer won't turn a PDF or an oversized file into an article.
 export const BROWSER_RECOVERABLE_REASONS = ["error", "empty", "timeout"] as const;
@@ -135,10 +99,9 @@ export const COMMENT_MAX_CHARS = 400;
 export const RETRY_ATTEMPTS = 3;
 export const RETRY_BASE_DELAY_MS = 2_000; // 2s, 4s exponential
 
-// --- Feed / server ---
+// --- Feed ---
 export const DEFAULT_FEED_COUNT = 30;
 export const MAX_FEED_COUNT = 200;
-export const PORT = Number(process.env.PORT ?? 8000);
 // Public origin (no trailing slash, no path). Feed lives at <origin>/feed.
 export const PUBLIC_ORIGIN = (
   process.env.PUBLIC_URL ?? "https://hn.rlew.io"
@@ -164,16 +127,6 @@ export const DEFAULT_FEED_SORT: FeedSort = "date";
 export const ROLLOFF_WARN_BAND = 25;
 
 // --- Cache ---
-// On-disk cache location. Overridable via CACHE_PATH so local dev can point at a
-// committed fixture (e.g. `fixtures/cache.sample.json`, resolved against the cwd)
-// instead of the live data/cache.json next to the source. See `bun run dev`.
-// (The Worker keeps its cache in KV and has no file: module URL, so it gets a dummy.)
-export const CACHE_PATH =
-  process.env.CACHE_PATH ??
-  (import.meta.url?.startsWith("file:")
-    ? fileURLToPath(new URL("../data/cache.json", import.meta.url).href)
-    : "data/cache.json");
-export const CACHE_TMP_PATH = CACHE_PATH + ".tmp";
 export const CACHE_VERSION = 1 as const;
 // Keep summaries for stories that temporarily fall off the best list, so a story
 // that bounces off and back isn't re-summarized. Off-list entries are pruned only
@@ -215,8 +168,9 @@ export const GATEWAY_MODEL =
 // reasoning models spend part of the cap thinking, so this is headroom, not length.
 export const WORKERS_AI_MAX_TOKENS = 2048;
 // A cron invocation is killed after 15 minutes of wall clock, losing the whole cycle.
-// Stop starting new stories this long into a run so in-flight ones (up to
-// RETRY_ATTEMPTS × LLM_TIMEOUT_MS) can finish and the cache is saved.
+// Stop starting new stories this long into a run, leaving 7 minutes for in-flight ones
+// to finish and the cache to be saved. The model call sets no timeout of its own, so
+// this is headroom, not a guarantee.
 export const WORKER_RUN_BUDGET_MS = 8 * 60 * 1000;
 // Browser Rendering (the Worker's browser tier) daily budget, measured from each
 // response's X-Browser-Ms-Used. Workers Paid includes 10 browser hours a month; 15

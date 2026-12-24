@@ -1,9 +1,6 @@
 node_modules/
-data/
 *.log
 .claude/settings.local.json
-smoke.ts
-local.options.json
 .wrangler/
 worker-configuration.d.ts
 dist/

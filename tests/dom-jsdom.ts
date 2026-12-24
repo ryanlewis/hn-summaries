@@ -1,18 +1,16 @@
-// jsdom-backed DOM helpers for the Bun service: Readability parsing for the article
-// tiers, and HTML-to-text for HN comment / self-post bodies. The Worker uses the
-// linkedom equivalents in dom-linkedom.ts.
+// jsdom versions of the Worker's DOM helpers (src/dom-linkedom.ts): the reference the
+// extraction tests compare linkedom against.
 import { JSDOM, VirtualConsole } from "jsdom";
 import {
   commentMarkupForText,
   readableText,
   tidyText,
   type ExtractionResult,
-} from "./extract.js";
+} from "../src/extract.js";
 
 /**
  * Run Readability over a chunk of HTML and return the readable text (or a fail
- * reason). Shared by the fetch path and the browser path (extract-browser.ts), so both
- * use one extraction implementation. `url` is the document base URL.
+ * reason). `url` is the document base URL.
  */
 export function htmlToArticleText(html: string, url: string): ExtractionResult {
   if (!html.trim()) return { ok: false, reason: "empty" };

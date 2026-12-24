@@ -10,14 +10,14 @@
   // Favicons and og.png. Matching paths are served without running the Worker;
   // everything else (/, /feed, /status, ...) falls through to it.
   "assets": { "directory": "./public" },
-  // The cache: one JSON document, the same shape as the VM's data/cache.json, plus the
-  // last refresh's telemetry for /status. No ID: wrangler creates it on first deploy.
+  // The cache: one JSON document (CacheFile in src/cache.ts), plus the last refresh's
+  // telemetry for /status. No ID: wrangler creates it on first deploy.
   "kv_namespaces": [{ "binding": "CACHE" }],
   // AI Gateway + Workers AI. Pre-authenticated, so no token in the Worker.
   "ai": { "binding": "AI" },
   // Browser Rendering, the fallback extraction tier (Quick Actions /content).
   "browser": { "binding": "BROWSER" },
-  // Hourly. The VM refreshes on its own boot-relative hour; the two never share state.
+  // Hourly. REFRESH_INTERVAL_MS in src/config.ts must match.
   "triggers": { "crons": ["7 * * * *"] },
   "vars": {
     // Canonical origin for feed and page links.

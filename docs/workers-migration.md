@@ -1,25 +1,25 @@
 # Workers migration: design, soak and cutover
 
-This doc covers moving hn-summaries off the `hn-summaries` exe.dev VM (Bun, headless Chromium, up to 1 GB of memory) onto a Cloudflare Worker. It records the design choices, the model cost and quality comparison, the workers.dev soak, and the cutover runbook.
+This doc records the move of hn-summaries off an exe.dev VM (Bun, headless Chromium, up to 1 GB of memory) onto a Cloudflare Worker: the design choices, the model cost and quality comparison, the workers.dev soak, and the cutover.
 
-Last updated 2026-10-29.
+Last updated 2026-12-24.
 
 ## Where it stands
 
-- **Cut over 2026-10-29.** https://hn.rlew.io is served by the Worker as a Custom Domain since 19:10 UTC ([PR #5](https://github.com/ryanlewis/hn-summaries/pull/5), #6), on Workers AI `deepseek-v4.1-flash-1017`. The cache was seeded from the VM first, so the feeds carried on unchanged.
-- **The VM** still runs as the rollback.
-- **Next:** check Miniflux for duplicates, stop the VM service (runbook step 3, gated), then [What to delete afterwards](#what-to-delete-afterwards-gated) after a few clean days. CI deploys skip until the `production` environment has its two secrets; deploy by hand until then.
+**Done.** The Worker has served https://hn.rlew.io since 2026-10-29 19:10 UTC ([PR #5](https://github.com/ryanlewis/hn-summaries/pull/5), #6), on Workers AI `deepseek-v4.1-flash-1017`. The VM was deleted on 2026-11-01, and its code was removed from this repo in December 2026.
+
+"The VM" below means that old service. The files, scripts and settings named only in connection with it no longer exist.
 
 ## Deployed resources
 
 | What | Name / ID | Notes |
 | --- | --- | --- |
-| Worker | `hn-summaries`, https://hn-summaries.ryan-9f5.workers.dev | No custom domain. `PUBLIC_URL` is `https://hn.rlew.io`, so feed links already point at the canonical origin |
+| Worker | `hn-summaries`, https://hn.rlew.io | Custom Domain, set in `wrangler.jsonc`. Also at https://hn-summaries.ryan-9f5.workers.dev; feed links use `PUBLIC_URL` either way |
 | KV namespace | `hn-summaries-cache`, `a2f2a05d282b42c5aca956178aa04597` | Created by wrangler on first deploy. Keys `cache` and `status` |
 | Cron trigger | `7 * * * *` | Hourly |
-| AI Gateway | `default` | Auto-created by the first request that named it (2026-10-25). Used for the Workers AI soak only. See the BYOK steps before any metered provider |
+| AI Gateway | `default` | Auto-created by the first request that named it (2026-10-25). Used for Workers AI. See the BYOK steps before any metered provider |
 | Browser Rendering | binding `BROWSER` | Quick Actions `/content`, the fallback tier only |
-| GitHub environment | `production` | Deployment-branch policy: `main` only. No secrets yet, so the CI deploy job skips with a notice |
+| GitHub environment | `production` | Deployment-branch policy: `main` only. Holds the two Cloudflare secrets for the CI deploy job |
 
 `wrangler.jsonc` has no resource IDs. Later deploys reuse the KV namespace (wrangler lists it as "inherited").
 
@@ -27,7 +27,7 @@ Last updated 2026-10-29.
 
 ### What is shared and what is per-runtime
 
-The Bun service keeps working unchanged until cutover. The refresh cycle (`src/refresh.ts`), the fetch extraction tier (`src/extract.ts`), the routes (`src/routes.ts`), and the feed and page renderers are shared. Each runtime passes in its own pieces through `RefreshDeps`:
+Both runtimes ran from this repo until cutover. The refresh cycle (`src/refresh.ts`), the fetch extraction tier (`src/extract.ts`), the routes (`src/routes.ts`), and the feed and page renderers were shared. Each runtime passed in its own pieces through `RefreshDeps`, and the Worker still does:
 
 | Piece | Bun (VM) | Worker |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ The Bun service keeps working unchanged until cutover. The refresh cycle (`src/r
 | Scheduling | `setInterval`, hourly | Cron trigger, hourly |
 | Static files | `node:http` | Workers static assets (`public/`, `public/_headers`) |
 
-The points gate, `MAX_NEW_PER_REFRESH`, the fallback retry pass, the time and size bounds, and the `/status` fields all come from the shared code, so they behave the same. `/status` on the Worker omits `uptimeSeconds` and `refreshRunning`, which have no meaning without a long-lived process, and both runtimes gain `lastDeferredByDeadline`.
+The points gate, `MAX_NEW_PER_REFRESH`, the fallback retry pass, the time and size bounds, and the `/status` fields all come from the shared code, so they behaved the same. `/status` on the Worker has no `uptimeSeconds` or `refreshRunning`, which have no meaning without a long-lived process, and gained `lastDeferredByDeadline`.
 
 ### Scheduling: one cron invocation, no Workflow
 
@@ -48,7 +48,7 @@ A cron trigger with an interval of an hour or more gets 15 minutes of CPU and 15
 - **Wall clock:** Workers AI took 2–6 s per summary for the chosen model. At concurrency 5, 60 stories take a few minutes. The local test run of 3 stories took 8.4 s end to end.
 - **CPU:** linkedom + Readability took 1–25 ms per article on the 23 test pages (jsdom took 4–117 ms). Parsing is synchronous, so only one DOM is in memory at a time.
 
-The risk is a slow model making a cycle overrun, which would kill it before the cache is saved. So the Worker passes `deadlineAt` (`WORKER_RUN_BUDGET_MS`, 8 minutes): after it, no new story or fallback retry is started, and anything not started waits for the next cycle, like the `MAX_NEW_PER_REFRESH` overflow. That leaves 7 minutes for in-flight work (worst case 3 × 90 s model timeouts plus backoff). A Workflow or Queue would add durable steps, but the work doesn't need them: each cycle is idempotent and anything left uncached is retried an hour later.
+The risk is a slow model making a cycle overrun, which would kill it before the cache is saved. So the Worker passes `deadlineAt` (`WORKER_RUN_BUDGET_MS`, 8 minutes): after it, no new story or fallback retry is started, and anything not started waits for the next cycle, like the `MAX_NEW_PER_REFRESH` overflow. That leaves 7 minutes for in-flight work. The Worker's model call sets no timeout (the VM's was 90 s), so a call that hangs could still overrun it. A Workflow or Queue would add durable steps, but the work doesn't need them: each cycle is idempotent and anything left uncached is retried an hour later.
 
 ### Extraction: linkedom + Readability, Browser Rendering as fallback
 
@@ -60,7 +60,7 @@ Limits and cost ([limits](https://developers.cloudflare.com/browser-run/limits/)
 
 ### Storage: one KV document
 
-The cache is one JSON document of about 85 KB (79 stories), written once an hour by a single writer and read on every request. KV fits that: one `get` per request, served from the edge, a 25 MiB value limit, and well inside Workers Paid's included reads and writes. The document has exactly the same shape as the VM's `data/cache.json`, so seeding at cutover is a plain copy. D1 would need a schema and gains nothing because nothing queries individual stories. R2 has no edge cache and adds latency. KV is eventually consistent (up to about 60 s across locations), which an hourly feed doesn't notice.
+The cache is one JSON document of about 85 KB (79 stories), written once an hour by a single writer and read on every request. KV fits that: one `get` per request, served from the edge, a 25 MiB value limit, and well inside Workers Paid's included reads and writes. The document has exactly the same shape as the VM's `data/cache.json`, so seeding at cutover was a plain copy. D1 would need a schema and gains nothing because nothing queries individual stories. R2 has no edge cache and adds latency. KV is eventually consistent (up to about 60 s across locations), which an hourly feed doesn't notice.
 
 The time bound (`OFFLIST_RETENTION_MS`) and size bound (`MAX_CACHE_STORIES`) are the shared `pruneStale` and `capCache`, unchanged.
 
@@ -81,7 +81,7 @@ Two points about the binding path:
 - **It is chat-completions shaped**, not the Responses API the VM uses. The VM's Responses path exists because the exe.dev proxy requires it. Sending the OpenAI Responses API through the gateway would mean calling `gateway.ai.cloudflare.com/.../openai/responses` by URL, which for an authenticated gateway needs a `cf-aig-authorization` token as a Worker secret. The binding avoids that secret. Not verified: that `env.AI.run("openai/...")` and `("anthropic/...")` return a chat-completions body. `responseText()` also accepts `{ response }` and Anthropic content blocks, and the first metered call will settle it.
 - **Without a stored key it bills Cloudflare credits instead.** On this path only a BYOK key with the `default` alias is consulted. If none is stored, the request falls through to Unified Billing ([credential precedence](https://developers.cloudflare.com/ai-gateway/features/unified-billing/#credential-precedence)). That is why the BYOK steps below turn on **Require provider credentials**.
 
-Why the soak runs on Workers AI rather than importing the VM's summaries: it needs no key and no spend decision, it exercises the whole Worker pipeline (extraction, gateway, KV) rather than only the renderer, and its daily use fits in the free 10,000 neurons. The VM keeps producing its own summaries for comparison.
+Why the soak ran on Workers AI rather than importing the VM's summaries: it needed no key and no spend decision, it exercised the whole Worker pipeline (extraction, gateway, KV) rather than only the renderer, and its daily use fits in the free 10,000 neurons. The VM kept producing its own summaries for comparison.
 
 ## Cost per option
 
@@ -138,7 +138,7 @@ The other four stories ("Twelve years of distributed SQLite", the Google ads pol
 
 ## Soak results
 
-The soak runs the Worker from a cold cache next to the VM. `python3 scripts/soak-compare.py` (`-v` prints summaries side by side) fetches both `?sort=points&count=200` feeds and compares the on-list stories at or above the 300-point gate, then the GUIDs and summary length. Add a row after each hourly run.
+The soak ran the Worker from a cold cache next to the VM. A script (`scripts/soak-compare.py`, since deleted) fetched both `?sort=points&count=200` feeds and compared the on-list stories at or above the 300-point gate, then the GUIDs and summary length.
 
 | Run (UTC) | Worker run | VM above gate | Worker above gate | Same GUIDs | Only on one side | Median words (VM / Worker) |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -148,89 +148,45 @@ Notes from the first run:
 
 - **The first scheduled time after deploy (01:07) did not fire.** The cron had been created at 01:00:52; the next one, 02:07, fired on time. Not verified: whether new cron triggers take a few minutes to arm.
 - **The browser tier works.** It recovered "Apple Music 404 Not Found", where the fetch got no readable text. It used 18 s of browser time all day.
-- **One fallback the VM didn't have.** "Show HN: Steal My Bitcoin" timed out on fetch and on the browser render, so it got a discussion-only summary. The VM read the article. The retry pass will try it again for up to 3 cycles.
+- **One fallback the VM didn't have.** "Show HN: Steal My Bitcoin" timed out on fetch and on the browser render, so it got a discussion-only summary. The VM read the article.
 - **Comparable summaries.** Same structure and specifics. The Worker's summaries run about 10% longer, still under the 120-word limit in most cases. For example, on "Dutch government had hacked into Jared Kushner's phone" both explain that the linked post is Kushner's denial, and both report the commenters doubting the headline.
 - **KV caches "not found" for about a minute.** `/feed` returned 503 for up to 60 s after the first write, because the earlier reads of the missing key were cached at the edge. This only matters on a cold start.
 
-## What Ryan needs to do
+## Before switching to a metered model
 
-Nothing here is needed for the soak. These steps come before switching the Worker to a metered model or turning on CI deploys.
-
-**1. Create a dedicated gateway with BYOK** (dashboard; wrangler's OAuth token has no AI Gateway scope, so this couldn't be scripted):
+Not needed on Workers AI. Create a dedicated gateway with BYOK first (dashboard; wrangler's OAuth token has no AI Gateway scope, so this couldn't be scripted):
 
 1. AI → AI Gateway → **Create gateway**, named `hn-summaries`.
 2. In its **Settings**: turn on **Authenticated Gateway** (calls over the binding stay pre-authenticated) and **Require provider credentials** (`byok_only`). The second stops requests without a key falling through to Unified Billing. Turn log collection on or off as preferred; the prompts are public HN content.
 3. **Provider Keys → Add API Key**: pick the provider (OpenAI or Anthropic) and paste a key from that provider's console, alias **`default`**. The binding path ignores any other alias. Use a key limited to this project with a monthly spend cap set at the provider.
 4. Optionally set a rate limit (for example 120 requests an hour) as a backstop.
 
-Then set the Worker's vars: `AI_GATEWAY_ID=hn-summaries`, `GATEWAY_PROVIDER=openai` (or `anthropic`), `GATEWAY_MODEL=<model>`, either in `wrangler.jsonc` `vars` or in the dashboard. Choosing the provider and model, and the spend, are Ryan's decisions. The cost table above gives the options. Staying on Workers AI costs nothing and needs none of this, though step 1 is still worth doing so the Worker doesn't share the account-wide `default` gateway.
+Then set the Worker's vars: `AI_GATEWAY_ID=hn-summaries`, `GATEWAY_PROVIDER=openai` (or `anthropic`), `GATEWAY_MODEL=<model>`, in `wrangler.jsonc` `vars`. Choosing the provider and model, and the spend, are Ryan's decisions. The cost table above gives the options. Staying on Workers AI costs nothing and needs none of this, though a dedicated gateway is still worth creating so the Worker doesn't share the account-wide `default` gateway.
 
-**2. CI deploy secrets.** In the repo's `production` environment (already created, `main` only), add:
+## Settings outside the repo
 
-- `CLOUDFLARE_ACCOUNT_ID` = `9f588ed21d84c1b3c3d56895c75c05c7`
-- `CLOUDFLARE_API_TOKEN`: an account-owned token with **Workers Scripts: Edit**, **Workers KV Storage: Edit** and **Account Settings: Read**, and no zone permissions. Attaching hn.rlew.io (runbook step 4) is done by hand, so CI never touches DNS.
+- **CI deploy secrets.** The `production` environment holds `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, an account-owned token with **Workers Scripts: Edit**, **Workers KV Storage: Edit** and **Account Settings: Read**, and no zone permissions. Without them, the deploy job skips with a notice and CI stays green.
+- **Analytics tag (optional).** The landing page's extra `<head>` HTML comes from `EXTRA_HEAD_HTML`, at most 5 KB. Set it with `wrangler secret put EXTRA_HEAD_HTML`, which keeps it out of git; a deploy deletes a plain variable set only in the dashboard.
 
-Without them, the deploy job skips with a notice and CI stays green.
+## Cutover record
 
-**3. Analytics tag (optional).** The VM injects `extraHeadHtml` from `local.options.json`. On the Worker the same HTML goes in the `EXTRA_HEAD_HTML` variable, at most 5 KB (dashboard → Worker → Settings → Variables, or `wrangler secret put EXTRA_HEAD_HTML` to keep it out of git).
+Run on 2026-10-29, staying on Workers AI `deepseek-v4.1-flash-1017`:
 
-## Cutover runbook
+1. Merged the Worker into `main` and deployed it to workers.dev.
+2. Seeded the KV `cache` key from the VM's `data/cache.json` at 19:09 UTC. All three feeds compared (`/feed`, `?sort=points`, `?count=200`) were byte-identical, so readers saw the same items, GUIDs and dates.
+3. Moved hn.rlew.io to the Worker at 19:10 UTC: deleted the `hn` CNAME to the exe.dev edge, then deployed with the custom-domain route in `wrangler.jsonc`. A non-interactive `wrangler deploy` does not take over an existing record: it fails the domain step with code 100117 ("already has externally managed DNS records").
 
-Each step has a check. Don't start the next step until the check passes. Steps marked **gated** change production and need Ryan's go-ahead on the day. Steps 1, 2 and 4 were run on 2026-10-29 (cache seeded from the VM at 19:09 UTC, all three feeds byte-identical; hn.rlew.io on the Worker from 19:10 UTC), staying on Workers AI `deepseek-v4.1-flash-1017`.
-
-**1. Merge the PR into `main`.** CI's deploy job deploys `main` to workers.dev (or skips without secrets; then run `bunx wrangler deploy` by hand).
-
-Check: `curl -s https://hn-summaries.ryan-9f5.workers.dev/healthz` returns 200, and `bunx wrangler deployments list --name hn-summaries` shows the new version. The VM is unaffected: it runs whatever `~/app` has checked out and never pulls on its own.
-
-**2. Seed the Worker's cache from the VM** (copying off the VM is read-only):
-
-```bash
-ssh hn-summaries.exe.xyz 'cat ~/app/data/cache.json' > cache.json
-python3 -c 'import json; c=json.load(open("cache.json")); print(c["version"], len(c["stories"]))'   # expect: 1 and ~60-80
-bunx wrangler kv key put cache --path cache.json --binding CACHE --remote
-```
-
-Do it just after the VM's refresh (its `/status` shows `lastRefreshAt`) and well before the Worker's next :07 run. The Worker's next cycle then sees every VM story as cached and summarizes only what is new.
-
-Check: compare the two feeds byte for byte; they must be identical.
-
-```bash
-for q in feed 'feed?sort=points' 'feed?count=200'; do
-  cmp <(curl -s "https://hn.rlew.io/$q") <(curl -s "https://hn-summaries.ryan-9f5.workers.dev/$q") && echo "same $q"
-done
-```
-
-**3. Stop the VM refreshing (gated).** This is a change on the VM. Either stop the service, which ends serving through exe.dev but leaves the Worker as the only writer, or leave it running until step 4 has propagated. Two writers produce different `generatedAt` values for new stories, but the GUIDs are the same, so readers see no duplicates either way. Recommendation: leave the VM running until step 4 is verified, then `sudo systemctl stop hn-summaries`.
-
-**4. Attach hn.rlew.io to the Worker (gated, DNS).** The `rlew.io` zone is already on Cloudflare (`lara`/`kirk.ns.cloudflare.com`). `hn` is a CNAME to `hn-summaries.exe.xyz` resolving straight to the exe.dev edge, so it is grey (DNS only). A Workers Custom Domain needs that record gone:
-
-1. Delete the `hn` CNAME (`cf dns records list --zone rlew.io --name-exact hn.rlew.io`, then `cf dns records delete --zone rlew.io <id> --force`, or the dashboard). A non-interactive wrangler 4.148 deploy does not take it over: it fails the domain step with code 100117 ("already has externally managed DNS records").
-2. Add `"routes": [{ "pattern": "hn.rlew.io", "custom_domain": true }]` to `wrangler.jsonc` and run `bunx wrangler deploy` from a terminal, logged in as Ryan (`bunx wrangler whoami` lists `zone (read)` and `workers_routes (write)`).
-
-Between the two, hn.rlew.io doesn't resolve for up to a minute. Readers retry on their next poll.
-
-Check: `curl -sI https://hn.rlew.io/feed` returns 200 from Cloudflare (`server: cloudflare`), `/status` has no `uptimeSeconds` (that marks the Worker), and Miniflux's next fetch of the feed adds no duplicate entries.
-
-**5. Watch for a day.** Look at `/status` after each hour (`lastError` null, `lastNewSummaries` non-zero now and then, `fallbacks.percent` low) and at Workers Logs for the cron runs.
+The VM stayed as the rollback until it was deleted on 2026-11-01. Its code, jsdom at runtime, the exe.dev transports and the systemd unit were then removed from the repo. jsdom stays as a dev dependency, the reference DOM in `tests/extract.test.ts`.
 
 ### Rollback
 
-Before step 4 there is nothing to roll back: the VM serves everything. After step 4, point `hn` back at `hn-summaries.exe.xyz` (remove the custom domain in the dashboard or delete the `routes` entry and redeploy, then restore the CNAME) and `sudo systemctl start hn-summaries` if it was stopped. The VM's cache is as it was at stop time and catches up on its first refresh. GUIDs are the same on both sides, so readers see no duplicates in either direction.
-
-### What to delete afterwards (gated)
-
-Once the Worker has served hn.rlew.io cleanly for a few days:
-
-- The `hn-summaries` exe.dev VM (with its Chromium install and `~/app`).
-- Bun-only code: `index.ts`, `src/server.ts`, `src/cache.ts`'s file I/O, `src/dom-jsdom.ts`, `src/extract-browser.ts`, `src/bun-webview.d.ts`, `src/options.ts`, `local.options.example.json`, the exe.dev transports in `src/summarize.ts` (keep the prompts and `callWithRetry`), `hn-summaries.service`, and the jsdom, `@types/jsdom` and `install-browser` dependencies. Then move `src/worker/*` up if wanted, and drop the `CACHE_PATH` guard in `config.ts`.
-- Docs: rewrite the README's Deployment and "Running locally" sections and CLAUDE.md's Deployment section for the Worker. Update the vault note `personal/services/hn-summaries.md` and the estate plan's VM list.
-- The Forgejo pull mirror on exe.dev, if it goes with the estate.
+There is no VM to go back to. Roll back a bad deploy with `bunx wrangler rollback`, or revert the PR and let CI deploy. The cache in KV is separate from the code, so summaries survive either way.
 
 ## Gotchas found along the way
 
-- **`import.meta.url` is not a file URL in workerd.** `config.ts`'s default `CACHE_PATH` threw "Invalid URL string" at startup; it is now only computed when the URL starts with `file:`.
+- **`import.meta.url` is not a file URL in workerd.** `config.ts` used it to find the VM's cache file, which threw "Invalid URL string" at startup. Don't resolve paths from it in `src/`.
 - **A Worker's entry module may export only handlers.** Exporting a constant made workerd refuse to start ("Incorrect type for map entry"), so the KV helpers live in `src/worker/store.ts`.
 - **`quickAction()` doesn't run under plain `wrangler dev`.** It needs `--remote`. Locally the tier fails and the story is a fallback, which is fine for testing the rest.
 - **The AI binding always calls the real service, even in `wrangler dev`.** Local test runs use real Workers AI neurons (a few hundred per run).
 - **Named AI Gateways must exist before use.** A request naming a missing gateway gets 2001 "Please configure AI Gateway in the Cloudflare dashboard". Only `default` is created on first use.
-- **HN comments lose paragraph breaks.** HN separates paragraphs with a bare `<p>`, and `htmlToText` only turns `</p>` into a break, so paragraphs run together. This happens on the VM today too, so it is kept identical here and listed as a follow-up.
+- **HN comments lose paragraph breaks.** HN separates paragraphs with a bare `<p>`, and `htmlToText` only turns `</p>` into a break, so paragraphs run together. The VM did this too, so the migration kept it.

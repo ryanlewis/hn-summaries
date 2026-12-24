@@ -1,7 +1,7 @@
-// Request routing shared by the Bun server (server.ts) and the Worker
-// (src/worker/index.ts): /, /feed, /healthz, /status, /robots.txt. Pure: takes the
-// cached stories and refresh telemetry, returns a status, headers and body. Static
-// assets are served by each runtime (node:http on the VM, Workers static assets).
+// Request routing for the Worker (src/worker/index.ts) and the offline preview
+// (scripts/dev.ts): /, /feed, /healthz, /status, /robots.txt. Pure: takes the cached
+// stories and refresh telemetry, returns a status, headers and body. The files in
+// public/ are served by Workers static assets before a request gets here.
 import {
   DEFAULT_FEED_COUNT,
   DEFAULT_FEED_SORT,
@@ -23,10 +23,6 @@ export interface RouteContext {
   state: RefreshState;
   summaryModel: string; // named in the landing-page footer
   extraHeadHtml?: string; // raw operator HTML for the landing-page <head>
-  // Process-lifetime fields: the Bun server has them, a Worker doesn't. Left undefined,
-  // they are omitted from /healthz and /status.
-  uptimeSeconds?: number;
-  refreshRunning?: boolean;
 }
 
 export interface RouteResponse {
@@ -77,7 +73,6 @@ export function route(url: URL, ctx: RouteContext): RouteResponse {
   if (url.pathname === "/healthz") {
     return json(200, {
       status: "ok",
-      uptimeSeconds: ctx.uptimeSeconds,
       cachedStories: stories.length,
     });
   }
@@ -110,7 +105,6 @@ export function route(url: URL, ctx: RouteContext): RouteResponse {
       : null;
     return json(200, {
       status: "ok",
-      uptimeSeconds: ctx.uptimeSeconds,
       cachedStories: stories.length,
       cache: {
         total: stories.length,
@@ -133,7 +127,6 @@ export function route(url: URL, ctx: RouteContext): RouteResponse {
       lastMetadataMisses: state.lastMetadataMisses,
       minPointsToSummarize: MIN_POINTS_TO_SUMMARIZE,
       totalRefreshes: state.totalRefreshes,
-      refreshRunning: ctx.refreshRunning,
       nextRefreshInSeconds: nextIn,
       lastError: state.lastError,
       fallbacks,
