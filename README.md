@@ -96,6 +96,7 @@ src/worker/timeout.ts    time limit for the model and browser calls
 src/config.ts            all checked-in tunables
 src/hn.ts                Hacker News Firebase API client
 src/extract.ts           article fetch (content-type/size guards) + Readability
+src/charset.ts           page encoding: byte order mark, Content-Type, <meta>, else UTF-8
 src/dom-linkedom.ts      linkedom DOM for Readability; HTML→text
 src/summarize.ts         prompts and retry
 src/cache.ts             cached-story types, prune and size cap
