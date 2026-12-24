@@ -1,6 +1,6 @@
 // Orchestrates one refresh cycle: fetch the best list, summarize new stories
 // with bounded concurrency, prune stale entries, and persist atomically.
-import pLimit from "p-limit";
+import pLimit, { type LimitFunction } from "p-limit";
 import {
   COMMENTS_TO_FETCH,
   COMMENT_MAX_CHARS,
@@ -222,6 +222,181 @@ async function retryFallback(
   return true;
 }
 
+/**
+ * Mark every cached story on/off the current best list. On-list stories get a fresh
+ * rank + lastSeenAt; off-list stories keep their summary (so a bounce-back isn't
+ * re-summarized) and start/continue their retention clock.
+ *
+ * On-list stories also get their score + comment count refreshed. Without this they keep
+ * whatever they had at summarization time — which is the moment they were *weakest*,
+ * since a story is summarized as it enters the list. That stale number is what min_points
+ * filters on and what the feed prints, so a #1 story with 1600 points was being served as
+ * "209 points" forever. Returns how many stories had either figure move.
+ */
+function markStories(
+  cache: CacheFile,
+  rankOf: Map<number, number>,
+  live: Map<number, HNStory>,
+  now: number,
+): number {
+  let scoreUpdates = 0;
+  for (const story of Object.values(cache.stories)) {
+    const on = rankOf.has(story.id);
+    story.onList = on;
+    if (on) {
+      story.rank = rankOf.get(story.id)!;
+      story.lastSeenAt = now;
+      const fresh = live.get(story.id);
+      // A miss means HN didn't serve the item this cycle — keep the last known
+      // figures rather than zeroing a story out on a transient error.
+      if (fresh) {
+        const score = fresh.score ?? story.score;
+        const descendants = fresh.descendants ?? story.descendants;
+        if (score !== story.score || descendants !== story.descendants) {
+          scoreUpdates++;
+        }
+        story.score = score;
+        story.descendants = descendants;
+      }
+    } else if (!story.lastSeenAt) {
+      story.lastSeenAt = now;
+    }
+  }
+  return scoreUpdates;
+}
+
+/**
+ * Pick the new stories to summarize this cycle, best ranked first. Only stories that have
+ * proven themselves qualify: one below the threshold is left uncached and re-evaluated
+ * every cycle, so it's picked up the moment it crosses — by which point its discussion is
+ * worth summarizing too.
+ *
+ * The two reasons a story is held back are counted separately: genuinely below the
+ * threshold, versus absent from the sweep so we have no score to judge it on. Rolling
+ * them together would report HN being unreachable as "not popular enough", which is
+ * exactly the wrong conclusion to draw from a quiet feed. (At threshold 0 the `?? 0`
+ * admits sweep misses, so both counters stay 0 and behaviour matches the pre-gate
+ * pipeline: processStory refetches and leaves them uncached on failure.)
+ */
+function selectNew(cache: CacheFile, bestIds: number[], live: Map<number, HNStory>) {
+  const uncached = bestIds.filter((id) => !cache.stories[String(id)]);
+  let gatedByPoints = 0;
+  let gatedByMissingMetadata = 0;
+  const allNew = uncached.filter((id) => {
+    const fresh = live.get(id);
+    if ((fresh?.score ?? 0) >= MIN_POINTS_TO_SUMMARIZE) return true;
+    if (fresh) gatedByPoints++;
+    else gatedByMissingMetadata++;
+    return false;
+  });
+  const toProcess = allNew.slice(0, MAX_NEW_PER_REFRESH);
+  const deferredByCap = allNew.length - toProcess.length;
+  return { toProcess, deferredByCap, gatedByPoints, gatedByMissingMetadata };
+}
+
+const pastDeadline = (deps: RefreshDeps) =>
+  deps.deadlineAt !== undefined && Date.now() > deps.deadlineAt;
+
+/** Summarize `toProcess` into the cache. A story that fails is left out of it. */
+async function summarizeNew(
+  deps: RefreshDeps,
+  cache: CacheFile,
+  toProcess: number[],
+  rankOf: Map<number, number>,
+  live: Map<number, HNStory>,
+  limit: LimitFunction,
+) {
+  let done = 0;
+  let deferredByDeadline = 0;
+  await Promise.all(
+    toProcess.map((id) =>
+      limit(async () => {
+        if (pastDeadline(deps)) {
+          deferredByDeadline++;
+          return; // left uncached; picked up next cycle
+        }
+        try {
+          const entry = await processStory(deps, id, rankOf.get(id)!, live.get(id));
+          if (entry) {
+            cache.stories[String(id)] = entry;
+            done++;
+            console.log(
+              `[refresh] (${done}/${toProcess.length}) #${id} ${
+                entry.isFallback ? "[fallback] " : ""
+              }${entry.title.slice(0, 70)}`,
+            );
+          }
+        } catch (err) {
+          // leave uncached; retried next cycle
+          console.error(
+            `[refresh] story ${id} failed:`,
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }),
+    ),
+  );
+  return { done, deferredByDeadline };
+}
+
+/** The cached fallbacks to retry this cycle, in the order to start them. */
+function selectFallbacks(cache: CacheFile): CachedStory[] {
+  return Object.values(cache.stories)
+    .filter(
+      (s) =>
+        s.onList !== false &&
+        s.isFallback &&
+        s.url &&
+        (s.fallbackAttempts ?? 0) < MAX_FALLBACK_RETRIES,
+    )
+    // Least-tried first (fair first attempt for all), then by rank so the most
+    // visible top-of-feed fallbacks are recovered soonest.
+    .sort(
+      (a, b) =>
+        (a.fallbackAttempts ?? 0) - (b.fallbackAttempts ?? 0) ||
+        a.rank - b.rank,
+    )
+    .slice(0, MAX_FALLBACK_RETRIES_PER_CYCLE);
+}
+
+/**
+ * Retry pass: re-extract a bounded set of existing on-list fallbacks so the browser tier
+ * (and recovered sites) can backfill stories already in the cache, which the normal path
+ * never re-summarizes.
+ */
+async function retryFallbacks(deps: RefreshDeps, cache: CacheFile, limit: LimitFunction) {
+  let recovered = 0;
+  let deferredByDeadline = 0;
+  const retryable = FALLBACK_RETRY_ENABLED ? selectFallbacks(cache) : [];
+  await Promise.all(
+    retryable.map((story) =>
+      limit(async () => {
+        if (pastDeadline(deps)) {
+          deferredByDeadline++;
+          return;
+        }
+        try {
+          if (await retryFallback(deps, story)) {
+            recovered++;
+            console.log(
+              `[refresh] recovered fallback #${story.id} ${story.title.slice(0, 70)}`,
+            );
+          }
+        } catch (err) {
+          console.error(
+            `[refresh] fallback retry ${story.id} failed:`,
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }),
+    ),
+  );
+  if (retryable.length > 0) {
+    console.log(`[refresh] fallback retry: ${recovered}/${retryable.length} recovered`);
+  }
+  return { recovered, deferredByDeadline };
+}
+
 /** Run a single refresh cycle. Safe to call repeatedly; no-ops if already running. */
 export async function runRefresh(deps: RefreshDeps): Promise<void> {
   if (refreshState.running) {
@@ -243,74 +418,20 @@ export async function runRefresh(deps: RefreshDeps): Promise<void> {
       return;
     }
     const now = Date.now();
-    const currentIds = new Set(bestIds);
-    const rankOf = new Map<number, number>();
-    bestIds.forEach((id, i) => rankOf.set(id, i));
+    const rankOf = new Map(bestIds.map((id, i) => [id, i]));
 
     // One metadata sweep for the whole list, reused below for both the score refresh
     // and the points gate.
     const live = await fetchBestMetadata(bestIds);
     const metadataMisses = bestIds.length - live.size;
 
-    // Mark every cached story on/off the current best list. On-list stories get a
-    // fresh rank + lastSeenAt; off-list stories keep their summary (so a bounce-back
-    // isn't re-summarized) and start/continue their retention clock.
-    //
-    // On-list stories also get their score + comment count refreshed. Without this they
-    // keep whatever they had at summarization time — which is the moment they were
-    // *weakest*, since a story is summarized as it enters the list. That stale number is
-    // what min_points filters on and what the feed prints, so a #1 story with 1600 points
-    // was being served as "209 points" forever.
-    let scoreUpdates = 0;
-    for (const story of Object.values(cache.stories)) {
-      const on = currentIds.has(story.id);
-      story.onList = on;
-      if (on) {
-        story.rank = rankOf.get(story.id)!;
-        story.lastSeenAt = now;
-        const fresh = live.get(story.id);
-        // A miss means HN didn't serve the item this cycle — keep the last known
-        // figures rather than zeroing a story out on a transient error.
-        if (fresh) {
-          const score = fresh.score ?? story.score;
-          const descendants = fresh.descendants ?? story.descendants;
-          if (score !== story.score || descendants !== story.descendants) {
-            scoreUpdates++;
-          }
-          story.score = score;
-          story.descendants = descendants;
-        }
-      } else if (!story.lastSeenAt) {
-        story.lastSeenAt = now;
-      }
-    }
-
-    // Only summarize stories that have proven themselves. A story below the threshold
-    // is left uncached and re-evaluated every cycle, so it's picked up the moment it
-    // crosses — by which point its discussion is worth summarizing too.
-    //
-    // The two reasons a story is held back are counted separately: genuinely below the
-    // threshold, versus absent from the sweep so we have no score to judge it on. Rolling
-    // them together would report HN being unreachable as "not popular enough", which is
-    // exactly the wrong conclusion to draw from a quiet feed. (At threshold 0 the `?? 0`
-    // admits sweep misses, so both counters stay 0 and behaviour matches the pre-gate
-    // pipeline: processStory refetches and leaves them uncached on failure.)
-    const uncached = bestIds.filter((id) => !cache.stories[String(id)]);
-    let gatedByPoints = 0;
-    let gatedByMissingMetadata = 0;
-    const allNew = uncached.filter((id) => {
-      const fresh = live.get(id);
-      if ((fresh?.score ?? 0) >= MIN_POINTS_TO_SUMMARIZE) return true;
-      if (fresh) gatedByPoints++;
-      else gatedByMissingMetadata++;
-      return false;
-    });
-    const toProcess = allNew.slice(0, MAX_NEW_PER_REFRESH);
-    const deferred = allNew.length - toProcess.length;
+    const scoreUpdates = markStories(cache, rankOf, live, now);
+    const { toProcess, deferredByCap, gatedByPoints, gatedByMissingMetadata } =
+      selectNew(cache, bestIds, live);
     const removed = pruneStale(cache, now); // only stories off-list past the retention window
     console.log(
       `[refresh] ${bestIds.length} best; ${scoreUpdates} scores updated; ${toProcess.length} new to summarize${
-        deferred > 0 ? ` (+${deferred} deferred to next cycle by cap)` : ""
+        deferredByCap > 0 ? ` (+${deferredByCap} deferred to next cycle by cap)` : ""
       }${
         gatedByPoints > 0
           ? `; ${gatedByPoints} below ${MIN_POINTS_TO_SUMMARIZE}pts`
@@ -324,94 +445,10 @@ export async function runRefresh(deps: RefreshDeps): Promise<void> {
       }; ${removed} pruned; cache ${Object.keys(cache.stories).length}`,
     );
 
-    const pastDeadline = () =>
-      deps.deadlineAt !== undefined && Date.now() > deps.deadlineAt;
-    let deferredByDeadline = 0;
-
-    const limit = pLimit(CONCURRENCY_LIMIT);
-    let done = 0;
-    const results = await Promise.all(
-      toProcess.map((id) =>
-        limit(async () => {
-          if (pastDeadline()) {
-            deferredByDeadline++;
-            return null; // left uncached; picked up next cycle
-          }
-          try {
-            const entry = await processStory(deps, id, rankOf.get(id)!, live.get(id));
-            if (entry) {
-              cache.stories[String(id)] = entry;
-              done++;
-              console.log(
-                `[refresh] (${done}/${toProcess.length}) #${id} ${
-                  entry.isFallback ? "[fallback] " : ""
-                }${entry.title.slice(0, 70)}`,
-              );
-            }
-            return entry;
-          } catch (err) {
-            console.error(
-              `[refresh] story ${id} failed:`,
-              err instanceof Error ? err.message : err,
-            );
-            return null; // leave uncached; retried next cycle
-          }
-        }),
-      ),
-    );
-
-    // Retry pass: re-extract a bounded set of existing on-list fallbacks so the browser
-    // tier (and recovered sites) can backfill stories already in the cache, which the
-    // normal path never re-summarizes. Least-tried first so every fallback gets a fair
-    // first attempt before any is retried again.
-    let recoveredFallbacks = 0;
-    if (FALLBACK_RETRY_ENABLED) {
-      const retryable = Object.values(cache.stories)
-        .filter(
-          (s) =>
-            s.onList !== false &&
-            s.isFallback &&
-            s.url &&
-            (s.fallbackAttempts ?? 0) < MAX_FALLBACK_RETRIES,
-        )
-        // Least-tried first (fair first attempt for all), then by rank so the most
-        // visible top-of-feed fallbacks are recovered soonest.
-        .sort(
-          (a, b) =>
-            (a.fallbackAttempts ?? 0) - (b.fallbackAttempts ?? 0) ||
-            a.rank - b.rank,
-        )
-        .slice(0, MAX_FALLBACK_RETRIES_PER_CYCLE);
-
-      if (retryable.length > 0) {
-        await Promise.all(
-          retryable.map((story) =>
-            limit(async () => {
-              if (pastDeadline()) {
-                deferredByDeadline++;
-                return;
-              }
-              try {
-                if (await retryFallback(deps, story)) {
-                  recoveredFallbacks++;
-                  console.log(
-                    `[refresh] recovered fallback #${story.id} ${story.title.slice(0, 70)}`,
-                  );
-                }
-              } catch (err) {
-                console.error(
-                  `[refresh] fallback retry ${story.id} failed:`,
-                  err instanceof Error ? err.message : err,
-                );
-              }
-            }),
-          ),
-        );
-        console.log(
-          `[refresh] fallback retry: ${recoveredFallbacks}/${retryable.length} recovered`,
-        );
-      }
-    }
+    const limit = pLimit(CONCURRENCY_LIMIT); // shared by the new stories and the retries
+    const added = await summarizeNew(deps, cache, toProcess, rankOf, live, limit);
+    const retried = await retryFallbacks(deps, cache, limit);
+    const deferredByDeadline = added.deferredByDeadline + retried.deferredByDeadline;
 
     // Size backstop: enforce the hard ceiling after all additions, evicting the
     // oldest off-list summaries first (on-list stories are never evicted).
@@ -429,8 +466,8 @@ export async function runRefresh(deps: RefreshDeps): Promise<void> {
     cache.updatedAt = Date.now();
     await deps.saveCache(cache);
 
-    refreshState.lastNewCount = results.filter(Boolean).length;
-    refreshState.lastRecoveredCount = recoveredFallbacks;
+    refreshState.lastNewCount = added.done;
+    refreshState.lastRecoveredCount = retried.recovered;
     refreshState.lastPruned = removed;
     refreshState.lastEvicted = evicted;
     refreshState.lastScoreUpdates = scoreUpdates;
