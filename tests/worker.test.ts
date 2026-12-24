@@ -86,6 +86,24 @@ describe("gateway summarizer", () => {
     expect(signals[1]!.aborted).toBe(false); // the finished call's timer is gone
   });
 
+  test("every failure is retried, and the last error is the one thrown", async () => {
+    // What AI.run throws for a bad model ID, then an empty answer, then a busy model.
+    const answers = [
+      () => Promise.reject(new Error("3042: Invalid model ID")),
+      () => Promise.resolve({ response: "" }),
+      () => Promise.reject(new Error("3040: Capacity temporarily exceeded")),
+    ];
+    const attempt = (order: typeof answers) => {
+      let calls = 0;
+      const s = gatewaySummarizer({ run: () => order[calls++]!() }, "workers-ai", "@cf/m", 1000, 1);
+      return s(input).catch((e: Error) => [e.message, calls]);
+    };
+    expect(answers.length).toBe(RETRY_ATTEMPTS);
+    expect(await attempt(answers)).toEqual(["3040: Capacity temporarily exceeded", 3]);
+    expect(await attempt(answers.toReversed())).toEqual(["3042: Invalid model ID", 3]);
+    expect(await attempt([answers[0]!, answers[2]!, answers[1]!])).toEqual(["@cf/m returned empty content", 3]);
+  });
+
   test("gives up when every attempt hangs", async () => {
     let calls = 0;
     const s = gatewaySummarizer({ run: () => (calls++, hang()) }, "workers-ai", "@cf/m", 5, 1);

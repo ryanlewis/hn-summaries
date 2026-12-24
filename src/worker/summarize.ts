@@ -13,7 +13,6 @@ import {
   type GatewayProvider,
 } from "../config.js";
 import {
-  LLMError,
   SYSTEM_PROMPT,
   buildUserMessage,
   callWithRetry,
@@ -84,7 +83,7 @@ export function gatewaySummarizer(
         ai.run(id, inputs, { gateway: { id: AI_GATEWAY_ID, skipCache: true }, signal }),
       );
       const text = responseText(out);
-      if (!text) throw new LLMError(`${id} returned empty content`);
+      if (!text) throw new Error(`${id} returned empty content`);
       return text;
     }, retryDelayMs);
 }
