@@ -20,8 +20,8 @@
   "devDependencies": {
     "@types/jsdom": "30.0.0",
     "@types/node": "26.6.12",
-    "jsdom": "31.0.1",
-    "typescript": "7.0.2",
+    "jsdom": "31.2.0",
+    "typescript": "7.1.2",
     "wrangler": "4.173.1"
   }
 }
